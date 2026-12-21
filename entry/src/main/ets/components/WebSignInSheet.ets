@@ -501,12 +501,30 @@ export struct WebSignInSheet {
                     } catch (_e) {
                       errUrl = '';
                     }
+                    if (errUrl.length > 0) {
+                      hilog.warn(LOG_DOMAIN, LOG_TAG, 'error url=%{public}s', this.safeUrlLabel(errUrl));
+                    }
                     if (this.tryCompleteRedirect(errUrl, 'error')) {
                       return;
                     }
                   }
                   this.pageLoading = false;
                   this.firstLoadDone = true;
+                })
+                .onHttpErrorReceive((event) => {
+                  if (event && event.request && event.response) {
+                    let errUrl = '';
+                    let code = 0;
+                    try {
+                      errUrl = event.request.getRequestUrl() || '';
+                      code = event.response.getResponseCode();
+                    } catch (_e) {
+                      errUrl = '';
+                    }
+                    if (errUrl.length > 0) {
+                      hilog.warn(LOG_DOMAIN, LOG_TAG, 'http %{public}d url=%{public}s', code, this.safeUrlLabel(errUrl));
+                    }
+                  }
                 })
                 .onRenderExited(() => {
                   this.pageLoading = false;
