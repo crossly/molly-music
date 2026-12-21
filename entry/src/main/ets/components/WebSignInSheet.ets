@@ -1,25 +1,58 @@
 import { webview } from '@kit.ArkWeb';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { ThemeTokens } from '../common/ThemeTokens';
 import { I18n } from '../common/I18n';
 import { AppStore } from '../store/AppStore';
 import { WindowInsets } from './WindowInsets';
 
+const LOG_DOMAIN = 0x0000;
+const LOG_TAG = 'MollyWebSignIn';
+
 /**
- * Ephemeral incognito ArkWeb modal strictly for third-party plugin host.webSignIn(...) cookie capture.
- * Polls WebCookieManager.fetchCookieSync(cookiesOf, true) every 400ms until all `until` cookies exist.
+ * Ephemeral incognito ArkWeb modal strictly for third-party plugin host.webSignIn(...).
+ * Supports both cookie capture (polling WebCookieManager every 400ms until all `until` cookies exist)
+ * and OAuth custom-scheme redirect capture (via `redirectPrefix` across all ArkWeb navigation hooks).
  */
 @ComponentV2
 export struct WebSignInSheet {
   private webController: webview.WebviewController = new webview.WebviewController();
   private pollTimer: number = -1;
+  private redirectPollTimer: number = -1;
   private completed: boolean = false;
   private controllerAttached: boolean = false;
   private lastLoadedUrl: string = '';
   private defaultUserAgent: string = '';
   @Local pageLoading: boolean = true;
   @Local firstLoadDone: boolean = false;
+  @Local renderCrashed: boolean = false;
+  @Local webReloadSeq: number = 0;
+  @Local currentUrlLabel: string = '';
   @Local store: AppStore = AppStore.instance();
   private insets: WindowInsets = WindowInsets.connect();
+
+  private safeUrlLabel(raw: string): string {
+    if (!raw || raw.length === 0) {
+      return '';
+    }
+    const q = raw.indexOf('?');
+    const h = raw.indexOf('#');
+    let cut = raw.length;
+    if (q >= 0 && q < cut) {
+      cut = q;
+    }
+    if (h >= 0 && h < cut) {
+      cut = h;
+    }
+    return raw.substring(0, cut);
+  }
+
+  private updateCurrentUrl(raw: string): void {
+    const label = this.safeUrlLabel(raw);
+    if (label.length > 0 && label !== this.currentUrlLabel) {
+      this.currentUrlLabel = label;
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'nav %{public}s', label);
+    }
+  }
 
   private clearIncognitoCookies(): void {
     try {
@@ -35,18 +68,24 @@ export struct WebSignInSheet {
       this.completed = false;
       this.pageLoading = true;
       this.firstLoadDone = false;
+      this.renderCrashed = false;
       this.lastLoadedUrl = '';
+      this.currentUrlLabel = this.safeUrlLabel(this.store.webSignInModal.url);
       this.stopCookiePolling();
+      this.stopRedirectPolling();
       if (this.controllerAttached) {
         this.configureAndLoadUrl();
       }
     } else {
       this.stopCookiePolling();
+      this.stopRedirectPolling();
       this.clearIncognitoCookies();
       this.controllerAttached = false;
       this.lastLoadedUrl = '';
+      this.currentUrlLabel = '';
       this.pageLoading = false;
       this.firstLoadDone = false;
+      this.renderCrashed = false;
     }
   }
 
@@ -55,11 +94,14 @@ export struct WebSignInSheet {
       this.completed = false;
       this.pageLoading = true;
       this.firstLoadDone = false;
+      this.renderCrashed = false;
+      this.currentUrlLabel = this.safeUrlLabel(this.store.webSignInModal.url);
     }
   }
 
   aboutToDisappear(): void {
     this.stopCookiePolling();
+    this.stopRedirectPolling();
     this.clearIncognitoCookies();
     this.controllerAttached = false;
     this.lastLoadedUrl = '';
@@ -70,6 +112,7 @@ export struct WebSignInSheet {
       return;
     }
     this.stopCookiePolling();
+    this.stopRedirectPolling();
     try {
       webview.WebCookieManager.putAcceptThirdPartyCookieEnabled(true);
     } catch (_e) {
@@ -93,6 +136,7 @@ export struct WebSignInSheet {
     if (url && url.length > 0 && url !== this.lastLoadedUrl) {
       this.clearIncognitoCookies();
       this.lastLoadedUrl = url;
+      this.updateCurrentUrl(url);
       try {
         this.webController.loadUrl(url);
       } catch (_e) {
@@ -100,11 +144,13 @@ export struct WebSignInSheet {
       }
       if (this.store.webSignInModal.redirectPrefix.length === 0) {
         this.startCookiePolling();
+      } else {
+        this.startRedirectPolling();
       }
     }
   }
 
-  private tryCompleteRedirect(candidateUrl: string): boolean {
+  private tryCompleteRedirect(candidateUrl: string, source: string): boolean {
     if (this.completed || !this.store.webSignInModal.visible) {
       return false;
     }
@@ -115,11 +161,51 @@ export struct WebSignInSheet {
     if (candidateUrl.toLowerCase().startsWith(prefix.toLowerCase())) {
       this.completed = true;
       this.stopCookiePolling();
+      this.stopRedirectPolling();
       this.clearIncognitoCookies();
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'captured redirect via %{public}s prefix=%{public}s', source, this.safeUrlLabel(prefix));
       this.store.completeWebSignIn(candidateUrl);
       return true;
     }
     return false;
+  }
+
+  private startRedirectPolling(): void {
+    this.stopRedirectPolling();
+    this.redirectPollTimer = setInterval(() => {
+      if (this.completed || !this.store.webSignInModal.visible) {
+        this.stopRedirectPolling();
+        return;
+      }
+      try {
+        const cur = this.webController.getUrl() || '';
+        if (cur.length > 0) {
+          this.updateCurrentUrl(cur);
+          this.tryCompleteRedirect(cur, 'poll');
+        }
+      } catch (_e) {
+        // Controller may not be ready yet
+      }
+    }, 250);
+  }
+
+  private stopRedirectPolling(): void {
+    if (this.redirectPollTimer !== -1) {
+      clearInterval(this.redirectPollTimer);
+      this.redirectPollTimer = -1;
+    }
+  }
+
+  private reloadAfterCrash(): void {
+    this.stopCookiePolling();
+    this.stopRedirectPolling();
+    this.controllerAttached = false;
+    this.lastLoadedUrl = '';
+    this.pageLoading = true;
+    this.firstLoadDone = false;
+    this.renderCrashed = false;
+    this.webController = new webview.WebviewController();
+    this.webReloadSeq += 1;
   }
 
   private startCookiePolling(): void {
@@ -255,6 +341,7 @@ export struct WebSignInSheet {
           .backgroundColor($r('app.color.surface_elevated'))
           .onClick(() => {
             this.stopCookiePolling();
+            this.stopRedirectPolling();
             this.clearIncognitoCookies();
             this.store.cancelWebSignIn('Cancelled by user');
           })
@@ -264,7 +351,7 @@ export struct WebSignInSheet {
               .fontSize(ThemeTokens.FONT_SUBTITLE)
               .fontWeight(600)
               .fontColor($r('app.color.text_primary'))
-            Text(this.store.webSignInModal.url)
+            Text(this.currentUrlLabel.length > 0 ? this.currentUrlLabel : this.safeUrlLabel(this.store.webSignInModal.url))
               .fontSize(ThemeTokens.FONT_MICRO)
               .fontColor($r('app.color.text_tertiary'))
               .maxLines(1)
@@ -294,67 +381,142 @@ export struct WebSignInSheet {
         })
 
         Stack({ alignContent: Alignment.Center }) {
-          Web({
-            src: '',
-            controller: this.webController,
-            incognitoMode: true
-          })
+          if (this.renderCrashed) {
+            Column({ space: 12 }) {
+              Text(I18n.t('common.error'))
+                .fontSize(ThemeTokens.FONT_SUBTITLE)
+                .fontWeight(600)
+                .fontColor($r('app.color.text_primary'))
+              Button(I18n.t('common.retry'))
+                .height(40)
+                .padding({ left: 22, right: 22 })
+                .fontSize(ThemeTokens.FONT_BODY)
+                .fontWeight(600)
+                .fontColor(Color.White)
+                .backgroundColor($r('app.color.accent_jasmine'))
+                .borderRadius(20)
+                .onClick(() => {
+                  this.reloadAfterCrash();
+                })
+            }
             .width('100%')
             .height('100%')
-            .javaScriptAccess(true)
-            .domStorageAccess(true)
-            .mixedMode(MixedMode.None)
-            .onControllerAttached(() => {
-              this.controllerAttached = true;
-              if (this.defaultUserAgent.length === 0) {
-                try {
-                  this.defaultUserAgent = this.webController.getUserAgent();
-                } catch (_e) {
-                  // Ignore if default UA lookup is unavailable
-                }
-              }
-              this.configureAndLoadUrl();
-            })
-            .onLoadIntercept((event): boolean => {
-              if (!event || !event.data) {
-                return false;
-              }
-              let reqUrl = '';
-              try {
-                reqUrl = event.data.getRequestUrl() || '';
-              } catch (_e) {
-                reqUrl = '';
-              }
-              return this.tryCompleteRedirect(reqUrl);
-            })
-            .onPageBegin((event) => {
-              if (event && typeof event.url === 'string' && this.tryCompleteRedirect(event.url)) {
-                return;
-              }
-              this.pageLoading = true;
-            })
-            .onPageEnd(() => {
-              this.pageLoading = false;
-              this.firstLoadDone = true;
-              if (this.lastLoadedUrl.length > 0 && this.store.webSignInModal.redirectPrefix.length === 0) {
-                this.checkCookiesNow();
-              }
-            })
-            .onErrorReceive((event) => {
-              if (event && event.request) {
-                let errUrl = '';
-                try {
-                  errUrl = event.request.getRequestUrl() || '';
-                } catch (_e) {
-                  errUrl = '';
-                }
-                if (this.tryCompleteRedirect(errUrl)) {
-                  return;
-                }
-              }
-              this.pageLoading = false;
-              this.firstLoadDone = true;
-            })
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
+          } else {
+            ForEach([this.webReloadSeq], (_seq: number) => {
+              Web({
+                src: '',
+                controller: this.webController,
+                incognitoMode: true
+              })
+                .width('100%')
+                .height('100%')
+                .javaScriptAccess(true)
+                .domStorageAccess(true)
+                .multiWindowAccess(false)
+                .mixedMode(MixedMode.None)
+                .onControllerAttached(() => {
+                  this.controllerAttached = true;
+                  if (this.defaultUserAgent.length === 0) {
+                    try {
+                      this.defaultUserAgent = this.webController.getUserAgent();
+                    } catch (_e) {
+                      // Ignore if default UA lookup is unavailable
+                    }
+                  }
+                  this.configureAndLoadUrl();
+                })
+                .onOverrideUrlLoading((webResourceRequest): boolean => {
+                  if (!webResourceRequest) {
+                    return false;
+                  }
+                  let reqUrl = '';
+                  try {
+                    reqUrl = webResourceRequest.getRequestUrl() || '';
+                  } catch (_e) {
+                    reqUrl = '';
+                  }
+                  if (this.tryCompleteRedirect(reqUrl, 'override')) {
+                    return true;
+                  }
+                  return false;
+                })
+                .onLoadIntercept((event): boolean => {
+                  if (!event || !event.data) {
+                    return false;
+                  }
+                  let reqUrl = '';
+                  try {
+                    reqUrl = event.data.getRequestUrl() || '';
+                  } catch (_e) {
+                    reqUrl = '';
+                  }
+                  if (this.tryCompleteRedirect(reqUrl, 'intercept')) {
+                    return true;
+                  }
+                  return false;
+                })
+                .onRefreshAccessedHistory((event) => {
+                  if (event && typeof event.url === 'string' && event.url.length > 0) {
+                    try {
+                      const mainUrl = this.webController.getUrl() || '';
+                      if (mainUrl.length > 0) {
+                        this.updateCurrentUrl(mainUrl);
+                        this.tryCompleteRedirect(mainUrl, 'history-main');
+                      }
+                    } catch (_e) {
+                      // Ignore if controller is not ready
+                    }
+                    this.tryCompleteRedirect(event.url, 'history');
+                  }
+                })
+                .onPageBegin((event) => {
+                  if (event && typeof event.url === 'string' && event.url.length > 0) {
+                    this.updateCurrentUrl(event.url);
+                    if (this.tryCompleteRedirect(event.url, 'pageBegin')) {
+                      return;
+                    }
+                  }
+                  this.pageLoading = true;
+                })
+                .onPageEnd((event) => {
+                  this.pageLoading = false;
+                  this.firstLoadDone = true;
+                  if (event && typeof event.url === 'string' && event.url.length > 0) {
+                    this.updateCurrentUrl(event.url);
+                    if (this.tryCompleteRedirect(event.url, 'pageEnd')) {
+                      return;
+                    }
+                  }
+                  if (this.lastLoadedUrl.length > 0 && this.store.webSignInModal.redirectPrefix.length === 0) {
+                    this.checkCookiesNow();
+                  }
+                })
+                .onErrorReceive((event) => {
+                  if (event && event.request) {
+                    let errUrl = '';
+                    try {
+                      errUrl = event.request.getRequestUrl() || '';
+                    } catch (_e) {
+                      errUrl = '';
+                    }
+                    if (this.tryCompleteRedirect(errUrl, 'error')) {
+                      return;
+                    }
+                  }
+                  this.pageLoading = false;
+                  this.firstLoadDone = true;
+                })
+                .onRenderExited(() => {
+                  this.pageLoading = false;
+                  this.firstLoadDone = true;
+                  this.stopCookiePolling();
+                  this.stopRedirectPolling();
+                  this.renderCrashed = true;
+                })
+            }, (seq: number) => `web-signin-${seq}`)
+          }
 
           if (this.pageLoading && !this.firstLoadDone) {
             Column({ space: 10 }) {

@@ -1369,9 +1369,23 @@ export class AppStore {
 
   completeWebSignIn(cookie: string): void {
     const resolve = this.pendingWebSignInResolve;
+    const completedPlugin = this.webSignInModal.pluginId;
+    const isRedirect = this.webSignInModal.redirectPrefix.length > 0;
     this.pendingWebSignInResolve = null;
     this.pendingWebSignInReject = null;
     this.webSignInModal = createEmptyWebSignInModal();
+    if (isRedirect && completedPlugin.length > 0 && this.activeSignInPluginId === completedPlugin) {
+      const src = this.getSource(completedPlugin);
+      this.signInModal = {
+        visible: true,
+        pluginId: completedPlugin,
+        pluginName: src ? src.info().name : '',
+        qr: '',
+        text: I18n.t('common.loading'),
+        error: '',
+        busy: true
+      };
+    }
     if (resolve !== null) {
       resolve(cookie);
     }
