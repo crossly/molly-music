@@ -12,13 +12,20 @@ export interface AVSessionCallbacks {
   onToggleFavorite: () => void;
 }
 
+const MAX_BG_RETRIES: number = 3;
+const BG_RETRY_BASE_MS: number = 5000;
+
 export class AVSessionManager {
   private context: common.UIAbilityContext | null = null;
   private session: avSession.AVSession | null = null;
   private callbacks: AVSessionCallbacks | null = null;
+  private initPromise: Promise<void> | null = null;
   private bgRunning: boolean = false;
   private desiredBgRunning: boolean = false;
   private bgTransitioning: boolean = false;
+  private bgTransitionPromise: Promise<void> | null = null;
+  private bgRetryCount: number = 0;
+  private bgNextRetryAt: number = 0;
   private destroyed: boolean = false;
 
   async init(context: common.UIAbilityContext, callbacks: AVSessionCallbacks): Promise<void> {
@@ -28,6 +35,22 @@ export class AVSessionManager {
     if (this.session !== null) {
       return;
     }
+    if (this.initPromise !== null) {
+      await this.initPromise;
+      return;
+    }
+    const task = this.initInternal(context);
+    this.initPromise = task;
+    try {
+      await task;
+    } finally {
+      if (this.initPromise === task) {
+        this.initPromise = null;
+      }
+    }
+  }
+
+  private async initInternal(context: common.UIAbilityContext): Promise<void> {
     try {
       const session = await avSession.createAVSession(context, 'MollyMusic', 'audio');
       if (this.destroyed) {
@@ -46,6 +69,11 @@ export class AVSessionManager {
       // Gracefully degrade in previewer/emulator environments without AVSession support
       this.session = null;
     }
+  }
+
+  resetBackgroundRetry(): void {
+    this.bgRetryCount = 0;
+    this.bgNextRetryAt = 0;
   }
 
   private safeInvoke(fn: () => void): void {
@@ -128,25 +156,32 @@ export class AVSessionManager {
   ): Promise<void> {
     try {
       const agent = await this.buildWantAgent(context);
+      if (agent === null) {
+        return;
+      }
       await session.setLaunchAbility(agent);
     } catch (_) {
       // Non-fatal
     }
   }
 
-  private async buildWantAgent(context: common.UIAbilityContext): Promise<WantAgent> {
-    const info: wantAgent.WantAgentInfo = {
-      wants: [
-        {
-          bundleName: context.abilityInfo.bundleName,
-          abilityName: context.abilityInfo.name
-        }
-      ],
-      actionType: wantAgent.OperationType.START_ABILITY,
-      requestCode: 0,
-      actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
-    };
-    return await wantAgent.getWantAgent(info);
+  private async buildWantAgent(context: common.UIAbilityContext): Promise<WantAgent | null> {
+    try {
+      const info: wantAgent.WantAgentInfo = {
+        wants: [
+          {
+            bundleName: context.abilityInfo.bundleName,
+            abilityName: context.abilityInfo.name
+          }
+        ],
+        actionType: wantAgent.OperationType.START_ABILITY,
+        requestCode: 0,
+        actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+      };
+      return await wantAgent.getWantAgent(info);
+    } catch (_) {
+      return null;
+    }
   }
 
   async updateMetadata(track: Track | null, durationMs: number): Promise<void> {
@@ -219,40 +254,93 @@ export class AVSessionManager {
 
   private async ensureBackgroundRunning(active: boolean): Promise<void> {
     this.desiredBgRunning = active;
-    if (!this.context || this.bgTransitioning) {
+    if (!this.context) {
       return;
     }
-    this.bgTransitioning = true;
-    try {
-      while (this.context !== null && this.bgRunning !== this.desiredBgRunning) {
-        const target = this.desiredBgRunning;
-        try {
-          if (target) {
-            const agent = await this.buildWantAgent(this.context);
-            await backgroundTaskManager.startBackgroundRunning(
-              this.context,
-              backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK,
-              agent
-            );
-            this.bgRunning = true;
-          } else {
-            await backgroundTaskManager.stopBackgroundRunning(this.context);
-            this.bgRunning = false;
-          }
-        } catch (_) {
-          // Ignore permission / previewer failures gracefully and exit loop
-          break;
-        }
+    if (this.bgTransitioning) {
+      return;
+    }
+    if (active && !this.bgRunning) {
+      if (this.bgRetryCount >= MAX_BG_RETRIES || Date.now() < this.bgNextRetryAt) {
+        return;
       }
+    }
+    this.bgTransitioning = true;
+    const task = this.runBackgroundTransitionLoop();
+    this.bgTransitionPromise = task;
+    try {
+      await task;
     } finally {
       this.bgTransitioning = false;
+      if (this.bgTransitionPromise === task) {
+        this.bgTransitionPromise = null;
+      }
+    }
+  }
+
+  private async runBackgroundTransitionLoop(): Promise<void> {
+    while (this.context !== null && this.bgRunning !== this.desiredBgRunning) {
+      const target = this.desiredBgRunning;
+      if (target && (this.bgRetryCount >= MAX_BG_RETRIES || Date.now() < this.bgNextRetryAt)) {
+        break;
+      }
+      try {
+        if (target) {
+          const agent = await this.buildWantAgent(this.context);
+          if (agent === null) {
+            this.bgRetryCount++;
+            this.bgNextRetryAt = Date.now() + BG_RETRY_BASE_MS * Math.pow(2, this.bgRetryCount - 1);
+            break;
+          }
+          await backgroundTaskManager.startBackgroundRunning(
+            this.context,
+            backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK,
+            agent
+          );
+          this.bgRunning = true;
+          this.bgRetryCount = 0;
+          this.bgNextRetryAt = 0;
+        } else {
+          await backgroundTaskManager.stopBackgroundRunning(this.context);
+          this.bgRunning = false;
+        }
+      } catch (_) {
+        if (target) {
+          this.bgRetryCount++;
+          this.bgNextRetryAt = Date.now() + BG_RETRY_BASE_MS * Math.pow(2, this.bgRetryCount - 1);
+        }
+        // Ignore permission / previewer failures gracefully and exit loop
+        break;
+      }
     }
   }
 
   async destroy(): Promise<void> {
     this.destroyed = true;
     this.callbacks = null;
-    await this.ensureBackgroundRunning(false);
+    this.desiredBgRunning = false;
+    if (this.initPromise !== null) {
+      try {
+        await this.initPromise;
+      } catch (_) {
+        // Ignore
+      }
+    }
+    if (this.bgTransitionPromise !== null) {
+      try {
+        await this.bgTransitionPromise;
+      } catch (_) {
+        // Ignore
+      }
+    }
+    if (this.bgRunning && this.context !== null) {
+      try {
+        await backgroundTaskManager.stopBackgroundRunning(this.context);
+      } catch (_) {
+        // Ignore
+      }
+      this.bgRunning = false;
+    }
     const session = this.session;
     this.session = null;
     if (!session) {

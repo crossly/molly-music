@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstdint>
 #include <string>
 
@@ -71,8 +72,12 @@ napi_value NapiCreateVM(napi_env env, napi_callback_info info) {
         if (napi_typeof(env, argv[1], &limitType) == napi_ok) {
             if (limitType == napi_number) {
                 double limitVal = 0.0;
-                if (napi_get_value_double(env, argv[1], &limitVal) == napi_ok && limitVal > 0.0) {
-                    memoryLimitMB = static_cast<int32_t>(limitVal);
+                if (napi_get_value_double(env, argv[1], &limitVal) == napi_ok &&
+                    std::isfinite(limitVal) &&
+                    limitVal > 0.0) {
+                    constexpr double kMaxMemoryLimitMB = 1024.0;
+                    const double clamped = limitVal > kMaxMemoryLimitMB ? kMaxMemoryLimitMB : limitVal;
+                    memoryLimitMB = static_cast<int32_t>(clamped);
                 }
             } else if (limitType != napi_undefined && limitType != napi_null) {
                 OH_LOG_WARN(LOG_APP, "createVM: invalid memoryLimitMB argument");
@@ -171,6 +176,59 @@ napi_value NapiResolveAsync(napi_env env, napi_callback_info info) {
     return MakeNapiBool(env, ok);
 }
 
+napi_value NapiResolveAsyncBinary(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value argv[4] = {nullptr, nullptr, nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 4) {
+        return MakeNapiBool(env, false);
+    }
+
+    std::string vmId;
+    if (!ReadStringArg(env, argv[0], vmId)) {
+        OH_LOG_WARN(LOG_APP, "resolveAsyncBinary: invalid vmId argument");
+        return MakeNapiBool(env, false);
+    }
+
+    double callbackId = 0.0;
+    if (napi_get_value_double(env, argv[1], &callbackId) != napi_ok) {
+        OH_LOG_WARN(LOG_APP, "resolveAsyncBinary: invalid callbackId argument");
+        return MakeNapiBool(env, false);
+    }
+
+    std::string payloadJson;
+    if (!ReadStringArg(env, argv[2], payloadJson)) {
+        OH_LOG_WARN(LOG_APP, "resolveAsyncBinary: invalid payloadJson argument");
+        return MakeNapiBool(env, false);
+    }
+
+    bool isArrayBuffer = false;
+    if (napi_is_arraybuffer(env, argv[3], &isArrayBuffer) != napi_ok || !isArrayBuffer) {
+        OH_LOG_WARN(LOG_APP, "resolveAsyncBinary: bodyBuffer must be an ArrayBuffer");
+        return MakeNapiBool(env, false);
+    }
+
+    void* data = nullptr;
+    size_t byteLen = 0;
+    if (napi_get_arraybuffer_info(env, argv[3], &data, &byteLen) != napi_ok) {
+        OH_LOG_WARN(LOG_APP, "resolveAsyncBinary: failed to read ArrayBuffer info");
+        return MakeNapiBool(env, false);
+    }
+    if (byteLen > 0 && data == nullptr) {
+        OH_LOG_WARN(LOG_APP, "resolveAsyncBinary: null buffer data for non-empty ArrayBuffer");
+        return MakeNapiBool(env, false);
+    }
+
+    const bool ok = JsvmPluginEngine::Instance().ResolveAsyncWithBuffer(
+        vmId,
+        callbackId,
+        false,
+        payloadJson,
+        byteLen > 0 ? static_cast<const uint8_t*>(data) : nullptr,
+        byteLen
+    );
+    return MakeNapiBool(env, ok);
+}
+
 napi_value NapiDrainMicrotasks(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1] = {nullptr};
@@ -214,6 +272,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"registerHostBridge", nullptr, NapiRegisterHostBridge, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"evalScript", nullptr, NapiEvalScript, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"resolveAsync", nullptr, NapiResolveAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"resolveAsyncBinary", nullptr, NapiResolveAsyncBinary, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"drainMicrotasks", nullptr, NapiDrainMicrotasks, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"destroyVM", nullptr, NapiDestroyVM, nullptr, nullptr, nullptr, napi_default, nullptr},
     };

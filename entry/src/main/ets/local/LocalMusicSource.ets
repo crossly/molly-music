@@ -65,6 +65,18 @@ interface LocalLibraryDisk {
 
 const AUDIO_EXTS: string[] = ['mp3', 'flac', 'wav', 'm4a', 'aac', 'ogg', 'opus'];
 const RECENT_MAX: number = 50;
+const MAX_LYRICS_FILE_BYTES: number = 2 * 1024 * 1024;
+const METADATA_TIMEOUT_MS: number = 5000;
+
+function isSafeFileBaseName(name: string): boolean {
+  if (!name || name.length === 0) {
+    return false;
+  }
+  if (name.indexOf('..') >= 0 || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0) {
+    return false;
+  }
+  return true;
+}
 
 function extractFileNameFromUri(uri: string): string {
   let clean = uri.trim();
@@ -376,13 +388,13 @@ export class LocalMusicSource implements MusicSource {
       destCreated = true;
       const dstFile = fs.openSync(destPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
       try {
-        fs.copyFileSync(srcFile.fd, dstFile.fd);
+        await fs.copyFile(srcFile.fd, dstFile.fd);
       } finally {
         fs.closeSync(dstFile);
       }
 
       const meta = await this.extractMetadata(destPath, baseName);
-      const lrcCandidate = baseName.indexOf('..') < 0 ? `${this.audioDir}/${baseName}.lrc` : '';
+      const lrcCandidate = isSafeFileBaseName(baseName) ? `${this.audioDir}/${baseName}.lrc` : '';
       const lrcPath = lrcCandidate.length > 0 && this.fileExists(lrcCandidate) ? lrcCandidate : '';
 
       const record: LocalTrackRecord = {
@@ -432,6 +444,8 @@ export class LocalMusicSource implements MusicSource {
     let duration = 0;
     let file: fs.File | null = null;
     let extractor: media.AVMetadataExtractor | null = null;
+    let timerId: number = -1;
+    let timedOut: boolean = false;
     try {
       file = fs.openSync(filePath, fs.OpenMode.READ_ONLY);
       const st = fs.statSync(file.fd);
@@ -441,7 +455,17 @@ export class LocalMusicSource implements MusicSource {
         offset: 0,
         length: st.size
       };
-      const meta = await extractor.fetchMetadata();
+      const timeoutPromise = new Promise<media.AVMetadata | null>((resolve) => {
+        timerId = setTimeout(() => {
+          timerId = -1;
+          timedOut = true;
+          resolve(null);
+        }, METADATA_TIMEOUT_MS);
+      });
+      const meta = await Promise.race<media.AVMetadata | null>([
+        extractor.fetchMetadata(),
+        timeoutPromise
+      ]);
       if (meta) {
         if (meta.title && meta.title.trim().length > 0) {
           title = meta.title.trim();
@@ -463,11 +487,21 @@ export class LocalMusicSource implements MusicSource {
     } catch (_) {
       // Fallback to filename metadata
     } finally {
+      if (timerId !== -1) {
+        clearTimeout(timerId);
+        timerId = -1;
+      }
       if (extractor !== null) {
-        try {
-          await extractor.release();
-        } catch (_) {
-          // Ignore
+        if (timedOut) {
+          extractor.release().catch(() => {
+            // Avoid hanging on a wedged native extractor
+          });
+        } else {
+          try {
+            await extractor.release();
+          } catch (_) {
+            // Ignore
+          }
         }
       }
       if (file !== null) {
@@ -1183,12 +1217,18 @@ export class LocalMusicSource implements MusicSource {
       candidates.push(`${rec.filePath.substring(0, dot)}.lrc`);
     }
     const pair = splitNameAndExt(rec.fileName);
-    candidates.push(`${this.audioDir}/${pair[0]}.lrc`);
+    if (isSafeFileBaseName(pair[0])) {
+      candidates.push(`${this.audioDir}/${pair[0]}.lrc`);
+    }
 
     for (let i = 0; i < candidates.length; i++) {
       const p = candidates[i];
       if (this.fileExists(p)) {
         try {
+          const st = fs.statSync(p);
+          if (st.size <= 0 || st.size > MAX_LYRICS_FILE_BYTES) {
+            continue;
+          }
           const text = fs.readTextSync(p);
           if (text && text.trim().length > 0) {
             return { lrc: text };

@@ -52,9 +52,14 @@ function skipString(src: string, start: number): number {
   return len;
 }
 
-function skipTemplateLiteral(src: string, start: number): number {
-  let i = start + 1;
+const MAX_NESTING_DEPTH = 64;
+
+function skipTemplateLiteral(src: string, start: number, nestDepth: number = 0): number {
   const len = src.length;
+  if (nestDepth > MAX_NESTING_DEPTH) {
+    return len;
+  }
+  let i = start + 1;
   while (i < len) {
     const ch = src.charAt(i);
     if (ch === '\\') {
@@ -65,7 +70,7 @@ function skipTemplateLiteral(src: string, start: number): number {
       return i + 1;
     }
     if (ch === '$' && i + 1 < len && src.charAt(i + 1) === '{') {
-      i = skipBalanced(src, i + 1, '{', '}');
+      i = skipBalanced(src, i + 1, '{', '}', nestDepth + 1);
       continue;
     }
     i++;
@@ -267,10 +272,27 @@ function canStartRegex(src: string, slashPos: number): boolean {
   return false;
 }
 
-function skipBalanced(src: string, start: number, openCh: string, closeCh: string): number {
-  let i = start;
+function skipBalanced(
+  src: string,
+  start: number,
+  openCh: string,
+  closeCh: string,
+  nestDepth: number = 0,
+  cache?: Map<number, number>
+): number {
   const len = src.length;
+  if (nestDepth > MAX_NESTING_DEPTH) {
+    return len;
+  }
+  if (cache !== undefined && src.charAt(start) === openCh) {
+    const cached = cache.get(start);
+    if (cached !== undefined) {
+      return cached;
+    }
+  }
+  let i = start;
   let depth = 0;
+  const openStack: number[] | null = cache !== undefined ? [] : null;
   while (i < len) {
     const ch = src.charAt(i);
     if (ch === '\'' || ch === '"') {
@@ -278,7 +300,7 @@ function skipBalanced(src: string, start: number, openCh: string, closeCh: strin
       continue;
     }
     if (ch === '`') {
-      i = skipTemplateLiteral(src, i);
+      i = skipTemplateLiteral(src, i, nestDepth + 1);
       continue;
     }
     if (ch === '/' && i + 1 < len && src.charAt(i + 1) === '/') {
@@ -298,13 +320,25 @@ function skipBalanced(src: string, start: number, openCh: string, closeCh: strin
     }
     if (ch === openCh) {
       depth++;
+      if (openStack !== null) {
+        openStack.push(i);
+      }
     } else if (ch === closeCh) {
       depth--;
+      if (openStack !== null && openStack.length > 0 && cache !== undefined) {
+        const matchedOpen = openStack.pop() as number;
+        cache.set(matchedOpen, i + 1);
+      }
       if (depth <= 0) {
         return i + 1;
       }
     }
     i++;
+  }
+  if (openStack !== null && cache !== undefined) {
+    for (let s = 0; s < openStack.length; s++) {
+      cache.set(openStack[s], len);
+    }
   }
   return len;
 }
@@ -722,6 +756,7 @@ export function stripTypeScript(source: string): string {
   let i = 0;
   const len = source.length;
   let braceDepth = 0;
+  const parenCache: Map<number, number> = new Map<number, number>();
 
   while (i < len) {
     const ch = source.charAt(i);
@@ -909,7 +944,7 @@ export function stripTypeScript(source: string): string {
 
     // Arrow functions with typed params: `(a: string, b: number): void =>`
     if (ch === '(') {
-      const parenEnd = skipBalanced(source, i, '(', ')');
+      const parenEnd = skipBalanced(source, i, '(', ')', 0, parenCache);
       const afterParen = skipWsAndComments(source, parenEnd);
       let isArrow = false;
       let arrowStart = afterParen;

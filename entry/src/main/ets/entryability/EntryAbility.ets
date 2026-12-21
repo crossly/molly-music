@@ -1,8 +1,11 @@
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { display, window } from '@kit.ArkUI';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { motion } from '@kit.MultimodalAwarenessKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppStore } from '../store/AppStore';
+import { AppLifecycleState } from '../common/AppLifecycleState';
+import { I18n } from '../common/I18n';
 import { HoldingHandState, WindowInsets } from '../components/WindowInsets';
 import { FoldStatusName } from '../common/BreakpointSystem';
 
@@ -21,8 +24,12 @@ export default class EntryAbility extends UIAbility {
   private deferredInitTimer: number = -1;
   private handInitTimer: number = -1;
   private latestHoldingState: HoldingHandState = 'unknown';
+  private destroyed: boolean = false;
 
   private foldStatusCb: (status: display.FoldStatus) => void = (status: display.FoldStatus) => {
+    if (this.destroyed) {
+      return;
+    }
     const insets = WindowInsets.connect();
     insets.updateFoldStatus(this.mapFoldStatus(status));
     if (this.mainWindow) {
@@ -31,12 +38,18 @@ export default class EntryAbility extends UIAbility {
   };
 
   private holdingHandCb: (status: motion.HoldingHandStatus) => void = (status: motion.HoldingHandStatus) => {
+    if (this.destroyed || !this.canUseMotionAwareness()) {
+      return;
+    }
     const mapped = this.mapHoldingHand(status);
     this.latestHoldingState = mapped;
     this.scheduleHandUpdate(mapped, 340);
   };
 
   private operatingHandCb: (status: motion.OperatingHandStatus) => void = (status: motion.OperatingHandStatus) => {
+    if (this.destroyed || !this.canUseMotionAwareness()) {
+      return;
+    }
     // Only defer to operating-hand touch inference when not clearly single-hand held
     if (this.latestHoldingState === 'left' || this.latestHoldingState === 'right') {
       return;
@@ -56,12 +69,18 @@ export default class EntryAbility extends UIAbility {
   }
 
   private scheduleDeferredInit(): void {
-    if (this.deferredInitTimer !== -1) {
+    if (this.destroyed || this.deferredInitTimer !== -1) {
       return;
     }
     this.deferredInitTimer = setTimeout(() => {
       this.deferredInitTimer = -1;
+      if (this.destroyed) {
+        return;
+      }
       AppStore.instance().initDeferred().then(() => {
+        if (this.destroyed) {
+          return;
+        }
         if (this.pendingDeepLink.length > 0) {
           const uri = this.pendingDeepLink;
           this.pendingDeepLink = '';
@@ -69,6 +88,9 @@ export default class EntryAbility extends UIAbility {
         }
         this.syncColorMode(this.context.config.colorMode);
       }).catch((err: Error) => {
+        if (this.destroyed) {
+          return;
+        }
         hilog.error(DOMAIN, TAG, 'AppStore deferred init failed: %{public}s', err.message);
       });
     }, 0);
@@ -117,6 +139,9 @@ export default class EntryAbility extends UIAbility {
         this.configureImmersiveWindow(win);
       } catch (_syncErr) {
         windowStage.getMainWindow().then((win: window.Window) => {
+          if (this.destroyed) {
+            return;
+          }
           this.configureImmersiveWindow(win);
         }).catch((winErr: Error) => {
           hilog.error(DOMAIN, TAG, 'getMainWindow failed: %{public}s', winErr.message);
@@ -129,25 +154,40 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageDestroy(): void {
     hilog.info(DOMAIN, TAG, 'EntryAbility onWindowStageDestroy');
+    if (this.deferredInitTimer !== -1) {
+      clearTimeout(this.deferredInitTimer);
+      this.deferredInitTimer = -1;
+    }
     if (this.handInitTimer !== -1) {
       clearTimeout(this.handInitTimer);
       this.handInitTimer = -1;
     }
     this.unbindWindowListeners();
     this.mainWindow = null;
+    this.unbindFoldDisplayObserver();
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
     this.syncColorMode(newConfig.colorMode);
+    const store = AppStore.instance();
+    if (store.settings.language === 'system') {
+      I18n.setLanguage('system');
+      const nextLang = I18n.language();
+      if (store.language !== nextLang) {
+        store.language = nextLang;
+      }
+    }
   }
 
   onForeground(): void {
+    AppLifecycleState.connect().inBackground = false;
     if (this.mainWindow !== null) {
       this.scheduleHandObserverBind();
     }
   }
 
   onBackground(): void {
+    AppLifecycleState.connect().inBackground = true;
     if (this.handInitTimer !== -1) {
       clearTimeout(this.handInitTimer);
       this.handInitTimer = -1;
@@ -157,6 +197,7 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     hilog.info(DOMAIN, TAG, 'EntryAbility onDestroy');
+    this.destroyed = true;
     if (this.deferredInitTimer !== -1) {
       clearTimeout(this.deferredInitTimer);
       this.deferredInitTimer = -1;
@@ -168,19 +209,22 @@ export default class EntryAbility extends UIAbility {
     this.unbindWindowListeners();
     this.mainWindow = null;
     this.unbindHandGestureObservers();
-    if (this.foldListenerBound) {
-      try {
-        display.off('foldStatusChange', this.foldStatusCb);
-      } catch (_e) {
-        // Safe cleanup
-      }
-      this.foldListenerBound = false;
-    }
+    this.unbindFoldDisplayObserver();
     AppStore.instance().destroy();
   }
 
+  private canUseMotionAwareness(): boolean {
+    try {
+      return deviceInfo.deviceType === 'phone' &&
+        deviceInfo.sdkApiVersion >= 20 &&
+        canIUse('SystemCapability.MultimodalAwareness.Motion');
+    } catch (_e) {
+      return false;
+    }
+  }
+
   private scheduleHandObserverBind(): void {
-    if (this.holdingHandBound && this.operatingHandBound) {
+    if (this.destroyed || !this.canUseMotionAwareness() || (this.holdingHandBound && this.operatingHandBound)) {
       return;
     }
     if (this.handInitTimer !== -1) {
@@ -188,32 +232,49 @@ export default class EntryAbility extends UIAbility {
     }
     this.handInitTimer = setTimeout(() => {
       this.handInitTimer = -1;
+      if (this.destroyed || !this.canUseMotionAwareness()) {
+        return;
+      }
       this.bindHandGestureObservers();
     }, 180);
   }
 
   private mapHoldingHand(status: motion.HoldingHandStatus): HoldingHandState {
-    if (status === motion.HoldingHandStatus.LEFT_HAND_HELD) {
-      return 'left';
+    if (!this.canUseMotionAwareness()) {
+      return 'unknown';
     }
-    if (status === motion.HoldingHandStatus.RIGHT_HAND_HELD) {
-      return 'right';
-    }
-    if (status === motion.HoldingHandStatus.BOTH_HANDS_HELD) {
-      return 'both';
-    }
-    if (status === motion.HoldingHandStatus.NOT_HELD) {
-      return 'none';
+    try {
+      if (status === motion.HoldingHandStatus.LEFT_HAND_HELD) {
+        return 'left';
+      }
+      if (status === motion.HoldingHandStatus.RIGHT_HAND_HELD) {
+        return 'right';
+      }
+      if (status === motion.HoldingHandStatus.BOTH_HANDS_HELD) {
+        return 'both';
+      }
+      if (status === motion.HoldingHandStatus.NOT_HELD) {
+        return 'none';
+      }
+    } catch (_e) {
+      // Enum unavailable on this device or API level
     }
     return 'unknown';
   }
 
   private mapOperatingHand(status: motion.OperatingHandStatus): HoldingHandState {
-    if (status === motion.OperatingHandStatus.LEFT_HAND_OPERATED) {
-      return 'left';
+    if (!this.canUseMotionAwareness()) {
+      return 'unknown';
     }
-    if (status === motion.OperatingHandStatus.RIGHT_HAND_OPERATED) {
-      return 'right';
+    try {
+      if (status === motion.OperatingHandStatus.LEFT_HAND_OPERATED) {
+        return 'left';
+      }
+      if (status === motion.OperatingHandStatus.RIGHT_HAND_OPERATED) {
+        return 'right';
+      }
+    } catch (_e) {
+      // Enum unavailable on this device or API level
     }
     return 'unknown';
   }
@@ -223,22 +284,24 @@ export default class EntryAbility extends UIAbility {
       clearTimeout(this.handDebounceTimer);
       this.handDebounceTimer = -1;
     }
+    if (this.destroyed) {
+      return;
+    }
     if (nextState !== 'left' && nextState !== 'right') {
       WindowInsets.connect().updateHoldingHand(nextState);
       return;
     }
     this.handDebounceTimer = setTimeout(() => {
       this.handDebounceTimer = -1;
+      if (this.destroyed) {
+        return;
+      }
       WindowInsets.connect().updateHoldingHand(nextState);
     }, delayMs);
   }
 
   private bindHandGestureObservers(): void {
-    try {
-      if (!canIUse('SystemCapability.MultimodalAwareness.Motion')) {
-        return;
-      }
-    } catch (_e) {
+    if (this.destroyed || !this.canUseMotionAwareness()) {
       return;
     }
 
@@ -280,6 +343,7 @@ export default class EntryAbility extends UIAbility {
       clearTimeout(this.handDebounceTimer);
       this.handDebounceTimer = -1;
     }
+    this.latestHoldingState = 'unknown';
     if (this.holdingHandBound) {
       try {
         motion.off('holdingHandChanged', this.holdingHandCb);
@@ -331,6 +395,17 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  private unbindFoldDisplayObserver(): void {
+    if (this.foldListenerBound) {
+      try {
+        display.off('foldStatusChange', this.foldStatusCb);
+      } catch (_e) {
+        // Safe cleanup
+      }
+      this.foldListenerBound = false;
+    }
+  }
+
   private bindFoldDisplayObserver(insets: WindowInsets): void {
     try {
       if (display.isFoldable()) {
@@ -348,7 +423,8 @@ export default class EntryAbility extends UIAbility {
   private extractDeepLink(want: Want): string {
     if (want && want.uri && want.uri.length > 0) {
       const uri = want.uri.trim();
-      if (uri.startsWith('mygo-music://') || uri.startsWith('molly-music://')) {
+      const lower = uri.toLowerCase();
+      if (lower.startsWith('mygo-music://') || lower.startsWith('molly-music://')) {
         return uri;
       }
     }
@@ -364,6 +440,9 @@ export default class EntryAbility extends UIAbility {
     } else if (pref === 'light') {
       isDark = false;
     } else {
+      if (systemMode === undefined || systemMode === ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET) {
+        return;
+      }
       isDark = systemMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     }
     store.isDark = isDark;
@@ -421,27 +500,51 @@ export default class EntryAbility extends UIAbility {
     this.scheduleHandObserverBind();
 
     this.avoidAreaCallback = (data: window.AvoidAreaOptions) => {
-      const uiContext = win.getUIContext();
-      if (data.type === window.AvoidAreaType.TYPE_SYSTEM) {
-        insets.statusBarVp = Math.max(0, uiContext.px2vp(data.area.topRect.height));
-      } else if (data.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
-        insets.navBarVp = Math.max(0, uiContext.px2vp(data.area.bottomRect.height));
-      } else if (data.type === window.AvoidAreaType.TYPE_CUTOUT) {
-        insets.updateHorizontalCutouts(
-          uiContext.px2vp(data.area.leftRect.width),
-          uiContext.px2vp(data.area.rightRect.width)
-        );
+      if (this.destroyed || this.mainWindow !== win) {
+        return;
+      }
+      try {
+        const uiContext = win.getUIContext();
+        if (data.type === window.AvoidAreaType.TYPE_SYSTEM) {
+          insets.statusBarVp = Math.max(0, uiContext.px2vp(data.area.topRect.height));
+        } else if (data.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
+          insets.navBarVp = Math.max(0, uiContext.px2vp(data.area.bottomRect.height));
+        } else if (data.type === window.AvoidAreaType.TYPE_CUTOUT) {
+          insets.updateHorizontalCutouts(
+            uiContext.px2vp(data.area.leftRect.width),
+            uiContext.px2vp(data.area.rightRect.width)
+          );
+        }
+      } catch (_err) {
+        // Ignore transient window UIContext errors
       }
     };
-    win.on('avoidAreaChange', this.avoidAreaCallback);
+    try {
+      win.on('avoidAreaChange', this.avoidAreaCallback);
+    } catch (err) {
+      this.avoidAreaCallback = null;
+      hilog.warn(DOMAIN, TAG, 'avoidAreaChange registration failed: %{public}s', String(err));
+    }
 
     this.windowSizeCallback = (size: window.Size) => {
-      const uiContext = win.getUIContext();
-      insets.updateSize(uiContext.px2vp(size.width), uiContext.px2vp(size.height));
-      this.refreshCutoutInsets(win, insets);
-      this.refreshFoldCrease(win, insets);
+      if (this.destroyed || this.mainWindow !== win) {
+        return;
+      }
+      try {
+        const uiContext = win.getUIContext();
+        insets.updateSize(uiContext.px2vp(size.width), uiContext.px2vp(size.height));
+        this.refreshCutoutInsets(win, insets);
+        this.refreshFoldCrease(win, insets);
+      } catch (_err) {
+        // Ignore transient window UIContext errors
+      }
     };
-    win.on('windowSizeChange', this.windowSizeCallback);
+    try {
+      win.on('windowSizeChange', this.windowSizeCallback);
+    } catch (err) {
+      this.windowSizeCallback = null;
+      hilog.warn(DOMAIN, TAG, 'windowSizeChange registration failed: %{public}s', String(err));
+    }
   }
 
   private refreshCutoutInsets(win: window.Window, insets: WindowInsets): void {

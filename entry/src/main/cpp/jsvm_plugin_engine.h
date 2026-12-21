@@ -41,6 +41,14 @@ public:
     bool RegisterHostBridge(const std::string& vmId, napi_env hostEnv, napi_value syncHandler);
     std::string EvalScript(const std::string& vmId, const std::string& code, const std::string& filename);
     bool ResolveAsync(const std::string& vmId, double callbackId, bool isError, const std::string& payloadJson);
+    bool ResolveAsyncWithBuffer(
+        const std::string& vmId,
+        double callbackId,
+        bool isError,
+        const std::string& payloadJson,
+        const uint8_t* bufferData,
+        size_t bufferLen
+    );
     bool DrainMicrotasks(const std::string& vmId);
     bool DestroyVM(const std::string& vmId);
 

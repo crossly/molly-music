@@ -16,7 +16,8 @@ namespace molly::jsvm {
 
 namespace {
 
-constexpr int32_t kMaxMemoryLimitMB = 2048;
+constexpr int32_t kDefaultMemoryLimitMB = 128;
+constexpr int32_t kMaxMemoryLimitMB = 1024;
 constexpr int kMaxPumpIterations = 256;
 
 class ScopedJsvmContext {
@@ -178,10 +179,13 @@ void JsvmPluginEngine::HandleHostEnvCleanup(napi_env hostEnv) {
 bool JsvmPluginEngine::EnsureInitialized() {
     std::call_once(initOnceFlag_, [this]() {
         const JSVM_Status status = OH_JSVM_Init(nullptr);
-        // JSVM_GENERIC_FAILURE indicates JSVM was already initialized in this process.
-        if (status == JSVM_OK || status == JSVM_GENERIC_FAILURE) {
+        if (status == JSVM_OK) {
             initialized_ = true;
             OH_LOG_INFO(LOG_APP, "OH_JSVM_Init completed with status=%{public}d", static_cast<int>(status));
+        } else if (status == JSVM_GENERIC_FAILURE) {
+            // Per OH_JSVM_Init header docs, JSVM_GENERIC_FAILURE indicates the process already completed JSVM init.
+            initialized_ = true;
+            OH_LOG_WARN(LOG_APP, "OH_JSVM_Init returned JSVM_GENERIC_FAILURE (likely already initialized)");
         } else {
             initialized_ = false;
             OH_LOG_ERROR(LOG_APP, "OH_JSVM_Init failed with status=%{public}d", static_cast<int>(status));
@@ -211,15 +215,19 @@ void JsvmPluginEngine::DestroyInstanceResources(PluginVMInstance* instance) {
     }
     if (instance->env != nullptr && instance->vm != nullptr) {
         JSVM_VMScope vmScope = nullptr;
-        const bool scopeOpened = (OH_JSVM_OpenVMScope(instance->vm, &vmScope) == JSVM_OK);
-        const JSVM_Status envStatus = OH_JSVM_DestroyEnv(instance->env);
-        if (envStatus != JSVM_OK) {
-            OH_LOG_WARN(LOG_APP, "OH_JSVM_DestroyEnv failed for vm=%{public}s status=%{public}d",
-                        instance->vmId.c_str(), static_cast<int>(envStatus));
-        }
-        instance->env = nullptr;
-        if (scopeOpened) {
+        if (OH_JSVM_OpenVMScope(instance->vm, &vmScope) == JSVM_OK) {
+            const JSVM_Status envStatus = OH_JSVM_DestroyEnv(instance->env);
+            if (envStatus != JSVM_OK) {
+                OH_LOG_WARN(LOG_APP, "OH_JSVM_DestroyEnv failed for vm=%{public}s status=%{public}d",
+                            instance->vmId.c_str(), static_cast<int>(envStatus));
+            }
+            instance->env = nullptr;
             OH_JSVM_CloseVMScope(instance->vm, vmScope);
+        } else {
+            OH_LOG_WARN(LOG_APP,
+                        "OH_JSVM_OpenVMScope failed during DestroyInstanceResources for vm=%{public}s; skipping OH_JSVM_DestroyEnv",
+                        instance->vmId.c_str());
+            instance->env = nullptr;
         }
     }
     if (instance->vm != nullptr) {
@@ -276,10 +284,10 @@ bool JsvmPluginEngine::CreateVM(const std::string& vmId, int32_t memoryLimitMB) 
 
     JSVM_CreateVMOptions options{};
     std::memset(&options, 0, sizeof(options));
-    if (memoryLimitMB > 0) {
-        const int32_t clampedMB = (memoryLimitMB > kMaxMemoryLimitMB) ? kMaxMemoryLimitMB : memoryLimitMB;
-        options.maxOldGenerationSize = static_cast<size_t>(clampedMB) * 1024U * 1024U;
-    }
+    const int32_t effectiveMB = (memoryLimitMB > 0)
+        ? ((memoryLimitMB > kMaxMemoryLimitMB) ? kMaxMemoryLimitMB : memoryLimitMB)
+        : kDefaultMemoryLimitMB;
+    options.maxOldGenerationSize = static_cast<size_t>(effectiveMB) * 1024U * 1024U;
 
     JSVM_Status status = OH_JSVM_CreateVM(&options, &instance->vm);
     if (status != JSVM_OK || instance->vm == nullptr) {
@@ -390,7 +398,16 @@ bool JsvmPluginEngine::RegisterHostBridge(const std::string& vmId, napi_env host
         return false;
     }
 
-    EnsureHostEnvCleanupHookLocked(hostEnv);
+    if (!EnsureHostEnvCleanupHookLocked(hostEnv)) {
+        const napi_status delStatus = napi_delete_reference(hostEnv, ref);
+        if (delStatus != napi_ok) {
+            OH_LOG_WARN(LOG_APP, "napi_delete_reference rollback failed for vm=%{public}s status=%{public}d",
+                        vmId.c_str(), static_cast<int>(delStatus));
+        }
+        OH_LOG_ERROR(LOG_APP, "RegisterHostBridge: failed to install env cleanup hook for vm=%{public}s",
+                     vmId.c_str());
+        return false;
+    }
     instance->hostNapiEnv = hostEnv;
     instance->syncHandlerRef = ref;
     return true;
@@ -477,6 +494,17 @@ std::string JsvmPluginEngine::EvalScript(const std::string& vmId, const std::str
 }
 
 bool JsvmPluginEngine::ResolveAsync(const std::string& vmId, double callbackId, bool isError, const std::string& payloadJson) {
+    return ResolveAsyncWithBuffer(vmId, callbackId, isError, payloadJson, nullptr, 0);
+}
+
+bool JsvmPluginEngine::ResolveAsyncWithBuffer(
+    const std::string& vmId,
+    double callbackId,
+    bool isError,
+    const std::string& payloadJson,
+    const uint8_t* bufferData,
+    size_t bufferLen
+) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = vms_.find(vmId);
     if (it == vms_.end() || it->second->pendingDestroy) {
@@ -504,15 +532,32 @@ bool JsvmPluginEngine::ResolveAsync(const std::string& vmId, double callbackId, 
                 if (status == JSVM_OK && resolveFn != nullptr) {
                     JSVM_ValueType fnType = JSVM_UNDEFINED;
                     if (OH_JSVM_Typeof(instance->env, resolveFn, &fnType) == JSVM_OK && fnType == JSVM_FUNCTION) {
-                        JSVM_Value args[3] = {nullptr, nullptr, nullptr};
+                        JSVM_Value args[4] = {nullptr, nullptr, nullptr, nullptr};
                         const JSVM_Status s0 = OH_JSVM_CreateDouble(instance->env, callbackId, &args[0]);
                         const JSVM_Status s1 = OH_JSVM_GetBoolean(instance->env, isError, &args[1]);
                         const JSVM_Status s2 = OH_JSVM_CreateStringUtf8(
                             instance->env, payloadJson.c_str(), payloadJson.size(), &args[2]);
 
-                        if (s0 == JSVM_OK && s1 == JSVM_OK && s2 == JSVM_OK) {
+                        size_t argc = 3;
+                        bool argsOk = (s0 == JSVM_OK && s1 == JSVM_OK && s2 == JSVM_OK);
+                        if (argsOk && bufferData != nullptr && bufferLen > 0) {
+                            void* dstData = nullptr;
+                            const JSVM_Status s3 = OH_JSVM_CreateArraybuffer(
+                                instance->env, bufferLen, &dstData, &args[3]);
+                            if (s3 == JSVM_OK && dstData != nullptr) {
+                                std::memcpy(dstData, bufferData, bufferLen);
+                                argc = 4;
+                            } else {
+                                OH_LOG_ERROR(LOG_APP,
+                                             "ResolveAsyncWithBuffer: CreateArraybuffer failed vm=%{public}s bytes=%{public}zu status=%{public}d",
+                                             vmId.c_str(), bufferLen, static_cast<int>(s3));
+                                argsOk = false;
+                            }
+                        }
+
+                        if (argsOk) {
                             JSVM_Value callResult = nullptr;
-                            status = OH_JSVM_CallFunction(instance->env, globalObj, resolveFn, 3, args, &callResult);
+                            status = OH_JSVM_CallFunction(instance->env, globalObj, resolveFn, argc, args, &callResult);
                             if (status != JSVM_OK) {
                                 const std::string err = ExtractJsvmException(instance->env, status);
                                 OH_LOG_ERROR(LOG_APP, "ResolveAsync call failed vm=%{public}s: %{public}s",
@@ -917,12 +962,21 @@ std::string JsvmPluginEngine::ExtractNapiException(napi_env env) {
         return "";
     }
 
+    auto clearPending = [env]() {
+        bool pending = false;
+        if (napi_is_exception_pending(env, &pending) == napi_ok && pending) {
+            napi_value ignored = nullptr;
+            napi_get_and_clear_last_exception(env, &ignored);
+        }
+    };
+
     napi_valuetype excType = napi_undefined;
     if (napi_typeof(env, exception, &excType) == napi_ok && excType == napi_object) {
         napi_value stackVal = nullptr;
         if (napi_get_named_property(env, exception, "stack", &stackVal) == napi_ok && stackVal != nullptr) {
             const std::string stackStr = NapiValueToUtf8(env, stackVal);
             if (!stackStr.empty()) {
+                clearPending();
                 return stackStr;
             }
         }
@@ -930,11 +984,14 @@ std::string JsvmPluginEngine::ExtractNapiException(napi_env env) {
         if (napi_get_named_property(env, exception, "message", &msgVal) == napi_ok && msgVal != nullptr) {
             const std::string msgStr = NapiValueToUtf8(env, msgVal);
             if (!msgStr.empty()) {
+                clearPending();
                 return msgStr;
             }
         }
     }
-    return NapiValueToUtf8(env, exception);
+    const std::string fallback = NapiValueToUtf8(env, exception);
+    clearPending();
+    return fallback;
 }
 
 std::string JsvmPluginEngine::EscapeJsonString(const std::string& input) {

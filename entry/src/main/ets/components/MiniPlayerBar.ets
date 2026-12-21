@@ -21,6 +21,7 @@ export struct MiniPlayerBar {
   @Param duoMode: boolean = false;
 
   @Local dragOffsetX: number = 0;
+  @Local isDragging: boolean = false;
   @Local pressed: boolean = false;
   @Local playPressed: boolean = false;
   @Local scrubbing: boolean = false;
@@ -261,10 +262,11 @@ export struct MiniPlayerBar {
             .borderRadius(ThemeTokens.RADIUS_PILL)
             .backgroundColor($r('app.color.divider_subtle'))
           Row()
-            .width(`${Math.round(this.progressRatio() * 1000) / 10}%`)
+            .width('100%')
             .height(2.5)
             .borderRadius(ThemeTokens.RADIUS_PILL)
             .backgroundColor($r('app.color.accent_jasmine'))
+            .scale({ x: this.progressRatio(), y: 1, centerX: '0%', centerY: '50%' })
             .animation({
               duration: this.store.settings.reduceMotion ? 0 : 180,
               curve: Curve.Linear
@@ -272,6 +274,8 @@ export struct MiniPlayerBar {
         }
         .width('100%')
         .height(2.5)
+        .borderRadius(ThemeTokens.RADIUS_PILL)
+        .clip(true)
       }
       .width('100%')
       .padding({ left: 24, right: 24, bottom: 3 })
@@ -289,12 +293,13 @@ export struct MiniPlayerBar {
       offsetX: 0,
       offsetY: 8
     })
-    .translate({ x: this.dragOffsetX })
-    .scale({ x: this.pressed ? 0.985 : 1, y: this.pressed ? 0.985 : 1 })
+    .scale({ x: this.pressed && !this.isDragging ? 0.985 : 1, y: this.pressed && !this.isDragging ? 0.985 : 1 })
     .animation({
-      duration: this.store.settings.reduceMotion ? 0 : MotionTokens.DURATION_MICRO,
+      duration: (this.store.settings.reduceMotion || this.isDragging) ? 0 : MotionTokens.DURATION_MICRO,
       curve: MotionTokens.snappyCurve(this.store.settings.reduceMotion)
     })
+    // Keep translate after .animation() so PanGesture tracks 1:1 and animateTo never conflicts
+    .translate({ x: this.dragOffsetX })
     .onTouch((e: TouchEvent) => {
       if (e.type === TouchType.Down) {
         this.pressed = true;
@@ -308,9 +313,11 @@ export struct MiniPlayerBar {
           if (!this.store.currentTrack) {
             return;
           }
+          this.isDragging = true;
           this.dragOffsetX = Math.max(-72, Math.min(72, event.offsetX * 0.55));
         })
         .onActionEnd((event: GestureEvent) => {
+          this.isDragging = false;
           if (!this.store.currentTrack) {
             this.dragOffsetX = 0;
             return;
@@ -331,6 +338,20 @@ export struct MiniPlayerBar {
             this.store.nextTrack();
           } else if (dx >= 48) {
             this.store.prevTrack();
+          }
+        })
+        .onActionCancel(() => {
+          this.isDragging = false;
+          try {
+            this.getUIContext().animateTo({
+              duration: this.store.settings.reduceMotion ? 80 : MotionTokens.DURATION_FAST,
+              curve: MotionTokens.snappyCurve(this.store.settings.reduceMotion),
+              expectedFrameRateRange: { min: 60, max: 120, expected: 120 }
+            }, () => {
+              this.dragOffsetX = 0;
+            });
+          } catch (_e) {
+            this.dragOffsetX = 0;
           }
         })
     )
@@ -577,11 +598,12 @@ export struct MiniPlayerBar {
           .trackColor($r('app.color.divider_subtle'))
           .selectedColor($r('app.color.accent_jasmine'))
           .trackThickness(3)
-          .onChange((val: number) => {
+          .onChange((val: number, mode: SliderChangeMode) => {
             if (val > 1) {
               this.lastNonZeroVolume = val / 100;
             }
-            this.store.setVolume(val / 100);
+            const persist = mode === SliderChangeMode.End || mode === SliderChangeMode.Click;
+            this.store.setVolume(val / 100, persist);
           })
 
         Button({ type: ButtonType.Circle }) {

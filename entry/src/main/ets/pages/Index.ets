@@ -314,16 +314,34 @@ struct Index {
     }
   }
 
+  private isSidebarKeyActive(activeKey: string): boolean {
+    if (activeKey.startsWith('tab:')) {
+      const tab = activeKey.substring(4);
+      return this.store.activeTab === tab && this.store.detailStack.length === 0;
+    }
+    const top = this.topDetail();
+    if (!top) {
+      return false;
+    }
+    if (activeKey.startsWith('detail:')) {
+      return top.kind === activeKey.substring(7);
+    }
+    if (activeKey.startsWith('browse:')) {
+      return top.kind === 'browse' && top.id === activeKey.substring(7);
+    }
+    return false;
+  }
+
   @Builder
-  SidebarItem(label: string, icon: Resource, active: boolean, onTap: () => void) {
+  SidebarItem(label: string, icon: Resource, activeKey: string, onTap: () => void) {
     Row({ space: 10 }) {
       SymbolGlyph(icon)
         .fontSize(17)
-        .fontColor([active ? $r('app.color.accent_jasmine') : $r('app.color.text_secondary')])
+        .fontColor([this.isSidebarKeyActive(activeKey) ? $r('app.color.accent_jasmine') : $r('app.color.text_secondary')])
       Text(label)
         .fontSize(ThemeTokens.FONT_BODY)
-        .fontWeight(active ? 600 : FontWeight.Medium)
-        .fontColor(active ? $r('app.color.accent_jasmine') : $r('app.color.text_primary'))
+        .fontWeight(this.isSidebarKeyActive(activeKey) ? 600 : FontWeight.Medium)
+        .fontColor(this.isSidebarKeyActive(activeKey) ? $r('app.color.accent_jasmine') : $r('app.color.text_primary'))
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)
@@ -331,10 +349,10 @@ struct Index {
     .width('100%')
     .padding({ left: 11, right: 11, top: 9, bottom: 9 })
     .borderRadius(ThemeTokens.RADIUS_MD)
-    .backgroundColor(active ? $r('app.color.glass_tint_active') : Color.Transparent)
+    .backgroundColor(this.isSidebarKeyActive(activeKey) ? $r('app.color.glass_tint_active') : Color.Transparent)
     .border({
-      width: active ? 0.6 : 0,
-      color: active ? $r('app.color.accent_jasmine_soft') : Color.Transparent
+      width: this.isSidebarKeyActive(activeKey) ? 0.6 : 0,
+      color: this.isSidebarKeyActive(activeKey) ? $r('app.color.accent_jasmine_soft') : Color.Transparent
     })
     .onClick(() => onTap())
   }
@@ -347,11 +365,11 @@ struct Index {
   DuoCompactSideRail() {
     Column() {
       // Top: Molly v2 Glass Icon (tap to expand Duo Sidebar) + quick source dot switcher
-      Column({ space: 10 }) {
+      Column({ space: this.insets.heightVp < 480 ? 5 : 10 }) {
         Image($r('app.media.ic_molly_logo'))
-          .width(38)
-          .height(38)
-          .borderRadius(11)
+          .width(this.insets.heightVp < 480 ? 30 : 38)
+          .height(this.insets.heightVp < 480 ? 30 : 38)
+          .borderRadius(this.insets.heightVp < 480 ? 9 : 11)
           .objectFit(ImageFit.Cover)
           .shadow({
             radius: 12,
@@ -368,18 +386,18 @@ struct Index {
           )
 
         // Compact Source Switcher Capsule
-        Row({ space: 4 }) {
+        Row({ space: 3 }) {
           Column()
-            .width(7)
-            .height(7)
-            .borderRadius(4)
+            .width(6)
+            .height(6)
+            .borderRadius(3)
             .backgroundColor(ThemeTokens.ONLINE_GREEN)
           SymbolGlyph($r('sys.symbol.chevron_down'))
-            .fontSize(10)
+            .fontSize(9)
             .fontColor([$r('app.color.text_secondary')])
         }
-        .width(42)
-        .height(26)
+        .width(this.insets.heightVp < 480 ? 36 : 42)
+        .height(this.insets.heightVp < 480 ? 22 : 26)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
         .borderRadius(ThemeTokens.RADIUS_PILL)
@@ -389,33 +407,35 @@ struct Index {
       }
       .alignItems(HorizontalAlign.Center)
 
-      // Middle: Centered vertical Liquid-Glass navigation pills
+      // Middle: Centered vertical Liquid-Glass navigation pills (clipped so Scroll never overlaps siblings)
       Scroll() {
-        Column({ space: 6 }) {
+        Column({ space: this.insets.heightVp < 480 ? 3 : 6 }) {
           ForEach(MAIN_TABS, (spec: TabNavSpec) => {
-            Column({ space: 3 }) {
+            Column({ space: this.insets.heightVp < 480 ? 0 : 3 }) {
               SymbolGlyph(this.store.activeTab === spec.tab && this.store.detailStack.length === 0
                 ? spec.activeIcon
                 : spec.icon)
-                .fontSize(19)
+                .fontSize(this.insets.heightVp < 480 ? 18 : 19)
                 .fontColor([this.store.activeTab === spec.tab && this.store.detailStack.length === 0
                   ? $r('app.color.accent_jasmine')
                   : $r('app.color.text_secondary')])
-              Text(I18n.t(spec.labelKey))
-                .fontSize(ThemeTokens.FONT_NANO)
-                .fontWeight(this.store.activeTab === spec.tab && this.store.detailStack.length === 0
-                  ? 600
-                  : FontWeight.Medium)
-                .fontColor(this.store.activeTab === spec.tab && this.store.detailStack.length === 0
-                  ? $r('app.color.accent_jasmine')
-                  : $r('app.color.text_secondary'))
-                .maxLines(1)
+              if (this.insets.heightVp >= 480) {
+                Text(I18n.t(spec.labelKey))
+                  .fontSize(ThemeTokens.FONT_NANO)
+                  .fontWeight(this.store.activeTab === spec.tab && this.store.detailStack.length === 0
+                    ? 600
+                    : FontWeight.Medium)
+                  .fontColor(this.store.activeTab === spec.tab && this.store.detailStack.length === 0
+                    ? $r('app.color.accent_jasmine')
+                    : $r('app.color.text_secondary'))
+                  .maxLines(1)
+              }
             }
-            .width(54)
-            .height(50)
+            .width(this.insets.heightVp < 480 ? 44 : 54)
+            .height(this.insets.heightVp < 480 ? 34 : 50)
             .justifyContent(FlexAlign.Center)
             .alignItems(HorizontalAlign.Center)
-            .borderRadius(16)
+            .borderRadius(this.insets.heightVp < 480 ? 12 : 16)
             .backgroundColor(this.store.activeTab === spec.tab && this.store.detailStack.length === 0
               ? $r('app.color.glass_tint_active')
               : Color.Transparent)
@@ -447,54 +467,62 @@ struct Index {
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center)
-        .padding({ top: 10, bottom: 10 })
+        .padding({ top: this.insets.heightVp < 480 ? 4 : 10, bottom: this.insets.heightVp < 480 ? 4 : 10 })
       }
       .layoutWeight(1)
       .width('100%')
+      .clip(true)
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
 
-      // Bottom: Account Avatar + Expand Duo Sidebar Chevron
-      Column({ space: 10 }) {
+      // Bottom: Account Avatar + Expand Duo Sidebar Chevron (hide redundant controls on ultra-short phone landscape)
+      Column({ space: this.insets.heightVp < 480 ? 5 : 10 }) {
         Stack({ alignContent: Alignment.Center }) {
           if (this.store.account && this.store.account.imageUrl) {
             CoverArt({
               url: this.store.account.imageUrl,
-              artSize: 34,
+              artSize: this.insets.heightVp < 480 ? 28 : 34,
               circular: true,
               fallbackSeed: this.store.account.name,
               fallbackIcon: $r('sys.symbol.person')
             })
           } else {
             SymbolGlyph($r('sys.symbol.person_crop_circle_fill'))
-              .fontSize(24)
+              .fontSize(this.insets.heightVp < 480 ? 20 : 24)
               .fontColor([this.store.account ? $r('app.color.accent_jasmine') : $r('app.color.text_secondary')])
           }
         }
-        .width(36)
-        .height(36)
-        .borderRadius(18)
+        .width(this.insets.heightVp < 480 ? 30 : 36)
+        .height(this.insets.heightVp < 480 ? 30 : 36)
+        .borderRadius(this.insets.heightVp < 480 ? 15 : 18)
         .clip(true)
         .backgroundColor(ThemeTokens.surfacePillBg(this.store.isDark))
         .border({ width: 0.7, color: ThemeTokens.glassBorderColor(this.store.isDark) })
         .onClick(() => this.handleAccountTap())
 
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(this.isSideNavRight() ? $r('sys.symbol.chevron_left') : $r('sys.symbol.chevron_right'))
-            .fontSize(13)
-            .fontColor([$r('app.color.text_secondary')])
+        if (this.insets.heightVp >= 480 || this.insets.formFactor !== 'phone') {
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph(this.isSideNavRight() ? $r('sys.symbol.chevron_left') : $r('sys.symbol.chevron_right'))
+              .fontSize(13)
+              .fontColor([$r('app.color.text_secondary')])
+          }
+          .width(32)
+          .height(32)
+          .backgroundColor(ThemeTokens.surfaceControlBg(this.store.isDark))
+          .border({ width: 0.6, color: ThemeTokens.glassBorderColor(this.store.isDark) })
+          .onClick(() => this.toggleDuoSidebar())
         }
-        .width(32)
-        .height(32)
-        .backgroundColor(ThemeTokens.surfaceControlBg(this.store.isDark))
-        .border({ width: 0.6, color: ThemeTokens.glassBorderColor(this.store.isDark) })
-        .onClick(() => this.toggleDuoSidebar())
       }
       .alignItems(HorizontalAlign.Center)
     }
     .width(this.sideRailWidth())
     .height('100%')
-    .padding({ top: 12, bottom: 12, left: 6, right: 6 })
+    .padding({
+      top: this.insets.heightVp < 480 ? 8 : 12,
+      bottom: this.insets.heightVp < 480 ? 8 : 12,
+      left: 6,
+      right: 6
+    })
     .borderRadius(26)
     .backgroundEffect(ThemeTokens.glassSurface(this.store.isDark))
     .border({
@@ -594,19 +622,19 @@ struct Index {
           this.SidebarItem(
             I18n.t('tab.home'),
             $r('sys.symbol.house_fill'),
-            this.store.activeTab === 'home' && this.store.detailStack.length === 0,
+            'tab:home',
             () => this.navigateTab('home')
           )
           this.SidebarItem(
             I18n.t('tab.search'),
             $r('sys.symbol.magnifyingglass'),
-            this.store.activeTab === 'search' && this.store.detailStack.length === 0,
+            'tab:search',
             () => this.navigateTab('search')
           )
           this.SidebarItem(
             I18n.t('tab.library'),
             $r('sys.symbol.music_note_list'),
-            this.store.activeTab === 'library' && this.store.detailStack.length === 0,
+            'tab:library',
             () => this.navigateTab('library')
           )
 
@@ -615,7 +643,7 @@ struct Index {
             this.SidebarItem(
               I18n.t('nav.liked'),
               $r('sys.symbol.heart_fill'),
-              this.topDetail()?.kind === 'liked',
+              'detail:liked',
               () => this.navigateDetail({ kind: 'liked', id: 'liked', title: I18n.t('nav.liked') })
             )
           }
@@ -623,7 +651,7 @@ struct Index {
             this.SidebarItem(
               I18n.t('nav.savedAlbums'),
               $r('sys.symbol.opticaldisc'),
-              this.topDetail()?.kind === 'savedAlbums',
+              'detail:savedAlbums',
               () => this.navigateDetail({ kind: 'savedAlbums', id: 'savedAlbums', title: I18n.t('nav.savedAlbums') })
             )
           }
@@ -631,7 +659,7 @@ struct Index {
             this.SidebarItem(
               I18n.t('nav.stations'),
               $r('sys.symbol.dot_radiowaves_left_and_right'),
-              this.topDetail()?.kind === 'stations',
+              'detail:stations',
               () => this.navigateDetail({ kind: 'stations', id: 'stations', title: I18n.t('nav.stations') })
             )
           }
@@ -639,7 +667,7 @@ struct Index {
             this.SidebarItem(
               I18n.t('nav.shows'),
               $r('sys.symbol.music_mic'),
-              this.topDetail()?.kind === 'shows',
+              'detail:shows',
               () => this.navigateDetail({ kind: 'shows', id: 'shows', title: I18n.t('nav.shows') })
             )
           }
@@ -649,7 +677,7 @@ struct Index {
             this.SidebarItem(
               nav.title ?? nav.page ?? '',
               $r('sys.symbol.square_grid_2x2'),
-              this.topDetail()?.kind === 'browse' && this.topDetail()?.id === nav.page,
+              `browse:${nav.page ?? ''}`,
               () => this.navigateDetail({ kind: 'browse', id: nav.page!, title: nav.title ?? nav.page! })
             )
           }, (nav: NavItem, idx: number) => `cnav_${idx}_${nav.page}`)
@@ -741,13 +769,13 @@ struct Index {
           this.SidebarItem(
             I18n.t('tab.plugins'),
             $r('sys.symbol.square_grid_2x2'),
-            this.store.activeTab === 'plugins' && this.store.detailStack.length === 0,
+            'tab:plugins',
             () => this.navigateTab('plugins')
           )
           this.SidebarItem(
             I18n.t('tab.settings'),
             $r('sys.symbol.gearshape_fill'),
-            this.store.activeTab === 'settings' && this.store.detailStack.length === 0,
+            'tab:settings',
             () => this.navigateTab('settings')
           )
         }

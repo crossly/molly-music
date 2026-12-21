@@ -29,7 +29,8 @@ export class BreakpointSystem {
   }
 
   static classifyFormFactor(widthVp: number, heightVp: number, foldStatus: FoldStatusName): LayoutFormFactor {
-    if (widthVp >= 840) {
+    const isVeryShort = heightVp > 0 && heightVp < 360;
+    if (widthVp >= 840 && !isVeryShort) {
       return 'tablet';
     }
     if (widthVp >= 600) {
@@ -61,7 +62,7 @@ export class BreakpointSystem {
    */
   static defaultSidebarExpanded(ff: LayoutFormFactor, widthVp: number, heightVp: number): boolean {
     if (ff === 'tablet') {
-      return true;
+      return heightVp <= 0 || heightVp >= 400;
     }
     if (ff === 'foldable') {
       return widthVp >= 700 && heightVp >= 540;
@@ -110,7 +111,7 @@ export class BreakpointSystem {
       return 5;
     }
     if (bp === 'md') {
-      return 3;
+      return 4;
     }
     return 2;
   }

@@ -46,8 +46,15 @@ import { SettingsStore } from './SettingsStore';
 
 const MAX_PLUGIN_LOGS: number = 200;
 const MAX_SEARCH_HISTORY: number = 20;
+const MAX_LIKED_MAP_ENTRIES: number = 1000;
+const MAX_LIKE_SEQ_ENTRIES: number = 500;
+const VOLUME_PERSIST_DEBOUNCE_MS: number = 250;
 const UPDATE_CHECK_INTERVAL_MS: number = 24 * 60 * 60 * 1000;
 const HOME_SNAPSHOT_FILE: string = 'home_snapshot.json';
+const PLUGIN_ACCOUNTS_FILE: string = 'plugin-accounts.json';
+const PLUGIN_IDLE_EVICT_MS: number = 90 * 1000;
+const PLUGIN_IDLE_CHECK_INTERVAL_MS: number = 30 * 1000;
+const PLUGIN_POST_REFRESH_EVICT_MS: number = 10 * 1000;
 
 interface HomeSnapshotFile {
   sourceId: string;
@@ -225,9 +232,15 @@ export class AppStore {
 
   private fastInitialized: boolean = false;
   private initialized: boolean = false;
+  private destroyed: boolean = false;
   private storageScanned: boolean = false;
   private storageScanTimer: number = -1;
   private toastTimer: number = -1;
+  private volumePersistTimer: number = -1;
+  private homeSnapshotTimer: number = -1;
+  private idleEvictTimer: number = -1;
+  private postRefreshEvictTimer: number = -1;
+  private accountsPersistTimer: number = -1;
   private commentsOffset: number = 0;
   private commentsLoading: boolean = false;
   private commentsSeq: number = 0;
@@ -255,6 +268,7 @@ export class AppStore {
       return;
     }
     this.fastInitialized = true;
+    this.destroyed = false;
     this.context = context;
 
     const filesDir = context.filesDir;
@@ -278,6 +292,7 @@ export class AppStore {
       return;
     }
     this.initialized = true;
+    this.destroyed = false;
     const context = this.context;
     const filesDir = context.filesDir;
     const cacheDir = context.cacheDir;
@@ -308,12 +323,33 @@ export class AppStore {
 
     this.engine = new PlaybackEngine(filesDir, this.songCache, {
       onStateChanged: (snapshot: PlaybackSnapshot) => {
-        this.applyPlaybackSnapshot(snapshot);
+        if (!this.destroyed) {
+          this.applyPlaybackSnapshot(snapshot);
+        }
+      },
+      onPositionChanged: (positionMs: number, durationMs: number) => {
+        if (this.destroyed) {
+          return;
+        }
+        this.positionMs = positionMs;
+        this.positionAnchorWallMs = Date.now();
+        if (Number.isFinite(durationMs) && durationMs > 0 && durationMs !== this.durationMs) {
+          this.durationMs = durationMs;
+        }
+        const nextIdx = findActiveLineIndex(this.parsedLyrics.lines, positionMs);
+        if (nextIdx !== this.activeLyricIndex) {
+          this.activeLyricIndex = nextIdx;
+        }
       },
       onTrackChanged: (track: Track | null) => {
-        this.handleTrackChanged(track);
+        if (!this.destroyed) {
+          this.handleTrackChanged(track);
+        }
       },
       onLyricsLoaded: (track: Track, parsed: ParsedLyrics) => {
+        if (this.destroyed) {
+          return;
+        }
         if (this.currentTrack && this.currentTrack.id === track.id && this.currentTrack.source === track.source) {
           this.parsedLyrics = parsed;
           this.lyricsLoading = false;
@@ -321,7 +357,7 @@ export class AppStore {
         }
       },
       onCacheChanged: () => {
-        if (this.songCache) {
+        if (!this.destroyed && this.songCache) {
           this.cacheSizeBytes = this.songCache.getCacheSizeBytes();
         }
       },
@@ -332,7 +368,7 @@ export class AppStore {
         return this.isTrackLiked(track);
       },
       onToggleFavorite: () => {
-        if (this.currentTrack) {
+        if (!this.destroyed && this.currentTrack) {
           this.toggleLike(this.currentTrack);
         }
       }
@@ -351,6 +387,11 @@ export class AppStore {
       this.engine.init(context)
     ]);
 
+    if (this.destroyed) {
+      return;
+    }
+
+    this.hydratePluginAccounts(context.filesDir);
     this.rebuildSourcesList();
     const initialSourceId = this.pickInitialSourceId(loadedSettings.activeSourceId);
     const hasHydratedHome = this.homeBrowse !== null &&
@@ -359,10 +400,12 @@ export class AppStore {
     this.ready = true;
     await this.switchSource(initialSourceId, hasHydratedHome);
 
-    // Populate signed-in states for all enabled plugins in background (non-blocking)
-    this.refreshAllPluginAccounts().catch(() => {
-      // Non-blocking account badge hydration
-    });
+    if (this.destroyed) {
+      return;
+    }
+
+    // Start periodic idle VM eviction so only active/playing plugins keep VMs alive
+    this.startIdlePluginEviction();
 
     // Defer disk directory size scans until idle so cold start stays instantaneous
     if (this.storageScanTimer !== -1) {
@@ -370,7 +413,9 @@ export class AppStore {
     }
     this.storageScanTimer = setTimeout(() => {
       this.storageScanTimer = -1;
-      this.refreshStorageSizes();
+      if (!this.destroyed) {
+        this.refreshStorageSizes();
+      }
     }, 900);
 
     // Background plugin update check once every 24h
@@ -424,7 +469,7 @@ export class AppStore {
   }
 
   private persistHomeSnapshot(sourceId: string, sourceName: string, browse: Browse): void {
-    if (!this.context || !browse || !Array.isArray(browse.sections) || browse.sections.length === 0) {
+    if (this.destroyed || !this.context || !browse || !Array.isArray(browse.sections) || browse.sections.length === 0) {
       return;
     }
     const snapPath = `${this.context.filesDir}/${HOME_SNAPSHOT_FILE}`;
@@ -433,17 +478,30 @@ export class AppStore {
       sourceName: sourceName,
       browse: browse
     };
-    setTimeout(() => {
+    if (this.homeSnapshotTimer !== -1) {
+      clearTimeout(this.homeSnapshotTimer);
+      this.homeSnapshotTimer = -1;
+    }
+    this.homeSnapshotTimer = setTimeout(() => {
+      this.homeSnapshotTimer = -1;
+      if (this.destroyed) {
+        return;
+      }
+      let file: fs.File | null = null;
       try {
         const json = JSON.stringify(payload);
-        const file = fs.openSync(snapPath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
-        try {
-          fs.writeSync(file.fd, json);
-        } finally {
-          fs.closeSync(file.fd);
-        }
+        file = fs.openSync(snapPath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+        fs.writeSync(file.fd, json);
       } catch (_err) {
         // Non-fatal snapshot persistence
+      } finally {
+        if (file !== null) {
+          try {
+            fs.closeSync(file);
+          } catch (_e) {
+            // Ignore close error
+          }
+        }
       }
     }, 0);
   }
@@ -879,6 +937,121 @@ export class AppStore {
       next[sourceId] = acct;
     }
     this.pluginAccounts = next;
+    this.schedulePersistPluginAccounts();
+  }
+
+  private hydratePluginAccounts(filesDir: string): void {
+    const filePath = `${filesDir}/${PLUGIN_ACCOUNTS_FILE}`;
+    try {
+      if (!fs.accessSync(filePath)) {
+        return;
+      }
+      const raw = fs.readTextSync(filePath);
+      if (!raw || raw.length === 0 || raw.length > 256 * 1024) {
+        return;
+      }
+      const parsed = JSON.parse(raw) as Record<string, Account | null>;
+      if (!parsed || typeof parsed !== 'object') {
+        return;
+      }
+      const hydrated: Record<string, Account | null> = {};
+      const keys = Object.keys(parsed);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const v = parsed[k];
+        if (v === null) {
+          hydrated[k] = null;
+        } else if (v && typeof v === 'object' && typeof v.name === 'string') {
+          hydrated[k] = v;
+        }
+      }
+      this.pluginAccounts = hydrated;
+    } catch (_) {
+      // Ignore corrupt cached account badges
+    }
+  }
+
+  private schedulePersistPluginAccounts(): void {
+    if (this.destroyed || !this.context) {
+      return;
+    }
+    if (this.accountsPersistTimer !== -1) {
+      clearTimeout(this.accountsPersistTimer);
+    }
+    const targetPath = `${this.context.filesDir}/${PLUGIN_ACCOUNTS_FILE}`;
+    this.accountsPersistTimer = setTimeout(() => {
+      this.accountsPersistTimer = -1;
+      if (this.destroyed) {
+        return;
+      }
+      const partPath = `${targetPath}.part`;
+      let file: fs.File | null = null;
+      try {
+        const payload = JSON.stringify(this.pluginAccounts);
+        file = fs.openSync(partPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+        fs.writeSync(file.fd, payload);
+        fs.closeSync(file);
+        file = null;
+        fs.renameSync(partPath, targetPath);
+      } catch (_) {
+        if (file !== null) {
+          try {
+            fs.closeSync(file);
+          } catch (_c) {
+            // ignore
+          }
+        }
+        try {
+          if (fs.accessSync(partPath)) {
+            fs.unlinkSync(partPath);
+          }
+        } catch (_u) {
+          // ignore
+        }
+      }
+    }, 300);
+  }
+
+  private buildProtectedSourceIds(): Set<string> {
+    const ids = new Set<string>();
+    if (this.activeSourceId.length > 0) {
+      ids.add(this.activeSourceId);
+    }
+    if (this.currentTrack !== null && this.currentTrack.source.length > 0) {
+      ids.add(this.currentTrack.source);
+    }
+    if (this.activeSignInPluginId.length > 0) {
+      ids.add(this.activeSignInPluginId);
+    }
+    return ids;
+  }
+
+  private startIdlePluginEviction(): void {
+    if (this.idleEvictTimer !== -1) {
+      return;
+    }
+    this.idleEvictTimer = setInterval(() => {
+      if (this.destroyed || !this.pluginManager) {
+        return;
+      }
+      this.pluginManager.evictIdlePlugins(this.buildProtectedSourceIds(), PLUGIN_IDLE_EVICT_MS);
+    }, PLUGIN_IDLE_CHECK_INTERVAL_MS);
+  }
+
+  private schedulePostRefreshEvict(): void {
+    if (this.destroyed) {
+      return;
+    }
+    if (this.postRefreshEvictTimer !== -1) {
+      clearTimeout(this.postRefreshEvictTimer);
+    }
+    this.postRefreshEvictTimer = setTimeout(() => {
+      this.postRefreshEvictTimer = -1;
+      if (this.destroyed || !this.pluginManager) {
+        return;
+      }
+      this.pluginManager.evictIdlePlugins(this.buildProtectedSourceIds(), PLUGIN_POST_REFRESH_EVICT_MS - 500);
+    }, PLUGIN_POST_REFRESH_EVICT_MS);
   }
 
   accountForSource(sourceId: string): Account | null {
@@ -942,6 +1115,28 @@ export class AppStore {
     }
     if (tasks.length > 0) {
       await Promise.all(tasks);
+      this.schedulePostRefreshEvict();
+    }
+  }
+
+  async refreshMissingPluginAccounts(): Promise<void> {
+    const tasks: Promise<void>[] = [];
+    for (let i = 0; i < this.sources.length; i++) {
+      const info = this.sources[i];
+      if (!info.enabled || info.isLocal) {
+        continue;
+      }
+      if (this.pluginAccounts[info.id] !== undefined) {
+        continue;
+      }
+      const src = this.getSource(info.id);
+      if (src && src.can('account')) {
+        tasks.push(this.refreshPluginAccount(info.id));
+      }
+    }
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
+      this.schedulePostRefreshEvict();
     }
   }
 
@@ -987,10 +1182,28 @@ export class AppStore {
   private mergeLikedMap(sourceId: string, map: Record<string, boolean>): void {
     const next = cloneRecordBool(this.likedMap);
     const keys = Object.keys(map);
+    const addedKeys = new Set<string>();
     for (let i = 0; i < keys.length; i++) {
       const id = keys[i];
-      const val = Boolean(map[id]);
-      next[`${sourceId}:${id}`] = val;
+      const scoped = `${sourceId}:${id}`;
+      next[scoped] = Boolean(map[id]);
+      addedKeys.add(scoped);
+    }
+    const allKeys = Object.keys(next);
+    if (allKeys.length > MAX_LIKED_MAP_ENTRIES) {
+      const currentKey = this.currentTrack ? `${this.currentTrack.source}:${this.currentTrack.id}` : '';
+      let excess = allKeys.length - MAX_LIKED_MAP_ENTRIES;
+      const bounded: Record<string, boolean> = {};
+      for (let i = 0; i < allKeys.length; i++) {
+        const k = allKeys[i];
+        if (excess > 0 && k !== currentKey && !addedKeys.has(k)) {
+          excess--;
+          continue;
+        }
+        bounded[k] = next[k];
+      }
+      this.likedMap = bounded;
+      return;
     }
     this.likedMap = next;
   }
@@ -1031,6 +1244,12 @@ export class AppStore {
     }
 
     const scopedKey = `${track.source}:${track.id}`;
+    if (this.likeSeqMap.size >= MAX_LIKE_SEQ_ENTRIES && !this.likeSeqMap.has(scopedKey)) {
+      const iter = this.likeSeqMap.keys().next();
+      if (!iter.done) {
+        this.likeSeqMap.delete(iter.value);
+      }
+    }
     const seq = (this.likeSeqMap.get(scopedKey) ?? 0) + 1;
     this.likeSeqMap.set(scopedKey, seq);
 
@@ -1236,14 +1455,26 @@ export class AppStore {
     }
   }
 
-  setVolume(vol: number): void {
+  setVolume(vol: number, persist: boolean = true): void {
     const clamped = Math.max(0, Math.min(1, Number.isFinite(vol) ? vol : 0.85));
-    const nextSettings = cloneSettings(this.settings);
-    nextSettings.volume = clamped;
-    this.commitSettings(nextSettings);
     if (this.engine) {
       this.engine.setVolume(clamped);
     }
+    const nextSettings = cloneSettings(this.settings);
+    nextSettings.volume = clamped;
+    this.settings = nextSettings;
+    if (!persist) {
+      return;
+    }
+    if (this.volumePersistTimer !== -1) {
+      clearTimeout(this.volumePersistTimer);
+    }
+    this.volumePersistTimer = setTimeout(() => {
+      this.volumePersistTimer = -1;
+      if (!this.destroyed && this.settingsStore) {
+        this.settingsStore.save(this.settings);
+      }
+    }, VOLUME_PERSIST_DEBOUNCE_MS);
   }
 
   async startRadio(station: Station): Promise<void> {
@@ -1648,37 +1879,39 @@ export class AppStore {
     let srcFile: fs.File | null = null;
     let dstFile: fs.File | null = null;
     try {
-      srcFile = fs.openSync(pickedUri, fs.OpenMode.READ_ONLY);
-      dstFile = fs.openSync(tmpZipPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-      fs.copyFileSync(srcFile.fd, dstFile.fd);
-    } catch (err) {
-      if (seq === this.installSeq) {
-        this.installModal = {
-          visible: true,
-          pending: null,
-          installing: false,
-          error: err instanceof Error ? err.message : String(err)
-        };
-      }
-      return;
-    } finally {
-      if (srcFile !== null) {
-        try {
-          fs.closeSync(srcFile);
-        } catch (_) {
-          // Ignore
+      try {
+        srcFile = fs.openSync(pickedUri, fs.OpenMode.READ_ONLY);
+        dstFile = fs.openSync(tmpZipPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+        await fs.copyFile(srcFile.fd, dstFile.fd);
+      } catch (err) {
+        if (seq === this.installSeq) {
+          this.installModal = {
+            visible: true,
+            pending: null,
+            installing: false,
+            error: err instanceof Error ? err.message : String(err)
+          };
+        }
+        return;
+      } finally {
+        if (srcFile !== null) {
+          try {
+            fs.closeSync(srcFile);
+          } catch (_) {
+            // Ignore
+          }
+          srcFile = null;
+        }
+        if (dstFile !== null) {
+          try {
+            fs.closeSync(dstFile);
+          } catch (_) {
+            // Ignore
+          }
+          dstFile = null;
         }
       }
-      if (dstFile !== null) {
-        try {
-          fs.closeSync(dstFile);
-        } catch (_) {
-          // Ignore
-        }
-      }
-    }
 
-    try {
       const pending = await this.pluginManager.prepareInstallFromZip(tmpZipPath);
       if (seq !== this.installSeq) {
         this.pluginManager.cancelInstall(pending);
@@ -2205,6 +2438,7 @@ export class AppStore {
   }
 
   destroy(): void {
+    this.destroyed = true;
     if (this.toastTimer !== -1) {
       clearTimeout(this.toastTimer);
       this.toastTimer = -1;
@@ -2213,10 +2447,37 @@ export class AppStore {
       clearTimeout(this.storageScanTimer);
       this.storageScanTimer = -1;
     }
+    if (this.homeSnapshotTimer !== -1) {
+      clearTimeout(this.homeSnapshotTimer);
+      this.homeSnapshotTimer = -1;
+    }
+    if (this.idleEvictTimer !== -1) {
+      clearInterval(this.idleEvictTimer);
+      this.idleEvictTimer = -1;
+    }
+    if (this.postRefreshEvictTimer !== -1) {
+      clearTimeout(this.postRefreshEvictTimer);
+      this.postRefreshEvictTimer = -1;
+    }
+    if (this.accountsPersistTimer !== -1) {
+      clearTimeout(this.accountsPersistTimer);
+      this.accountsPersistTimer = -1;
+    }
+    if (this.volumePersistTimer !== -1) {
+      clearTimeout(this.volumePersistTimer);
+      this.volumePersistTimer = -1;
+      if (this.settingsStore) {
+        this.settingsStore.save(this.settings);
+      }
+    }
     this.cancelWebSignIn('Destroyed');
     if (this.engine) {
       this.engine.destroy();
       this.engine = null;
+    }
+    if (this.songCache) {
+      this.songCache.destroy();
+      this.songCache = null;
     }
     if (this.pluginManager) {
       this.pluginManager.closeAll();
@@ -2226,6 +2487,10 @@ export class AppStore {
       this.localSource.close();
       this.localSource = null;
     }
+    this.homeCache.clear();
+    this.likeSeqMap.clear();
+    this.pluginAccountSeqMap.clear();
+    this.likedMap = {};
     this.fastInitialized = false;
     this.initialized = false;
     this.storageScanned = false;

@@ -8,6 +8,7 @@ import {
 import { ThemeTokens } from '../common/ThemeTokens';
 import { MotionTokens } from '../common/MotionTokens';
 import { I18n } from '../common/I18n';
+import { AppLifecycleState } from '../common/AppLifecycleState';
 import { AppStore } from '../store/AppStore';
 import { CoverArt } from './CoverArt';
 
@@ -20,26 +21,34 @@ export struct PlayingBarsIndicator {
   @Param tint: ResourceColor = $r('app.color.accent_jasmine');
   @Local phase: number = 0;
   @Local store: AppStore = AppStore.instance();
+  @Local lifecycle: AppLifecycleState = AppLifecycleState.connect();
 
   private timerId: number = -1;
+  private mounted: boolean = false;
 
   aboutToAppear(): void {
+    this.mounted = true;
     this.syncTimer();
   }
 
   aboutToDisappear(): void {
+    this.mounted = false;
     this.stopTimer();
   }
 
-  @Monitor('active', 'store.settings')
+  @Monitor('active', 'store.settings', 'lifecycle.inBackground')
   onActiveChange(): void {
     this.syncTimer();
   }
 
   private syncTimer(): void {
     this.stopTimer();
-    if (this.active && !this.store.settings.reduceMotion) {
+    if (this.mounted && this.active && !this.store.settings.reduceMotion && !this.lifecycle.inBackground) {
       this.timerId = setInterval(() => {
+        if (!this.mounted || !this.active || this.lifecycle.inBackground) {
+          this.stopTimer();
+          return;
+        }
         this.phase = (this.phase + 1) % 4;
       }, 260);
     }

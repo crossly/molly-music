@@ -29,14 +29,26 @@ interface CacheMetaDisk {
   fileName: string;
 }
 
-interface CacheEntryInfo {
+interface CacheIndexEntry {
+  key: string;
   audioPath: string;
   metaPath: string;
+  fileName: string;
+  source: string;
+  trackId: string;
+  quality: AudioQuality;
+  type: string;
+  bitRate: number;
   size: number;
+  gain: number;
+  peak: number;
   accessedAt: number;
+  dirty: boolean;
 }
 
 const QUALITY_ORDER: AudioQuality[] = ['standard', 'high', 'lossless'];
+const MAX_CACHE_FILE_BYTES: number = 64 * 1024 * 1024;
+const META_FLUSH_DELAY_MS: number = 10000;
 
 function qualityRank(q: AudioQuality): number {
   if (q === 'lossless') {
@@ -55,6 +67,17 @@ function normalizeExt(streamType: string): string {
     return lower;
   }
   return 'mp3';
+}
+
+function isSafeFileName(fileName: string): boolean {
+  if (!fileName || fileName.length === 0) {
+    return false;
+  }
+  if (fileName.indexOf('..') >= 0 || fileName.indexOf('/') >= 0 ||
+      fileName.indexOf('\\') >= 0 || fileName.indexOf('\0') >= 0) {
+    return false;
+  }
+  return true;
 }
 
 function hashKey(source: string, trackId: string): string {
@@ -86,7 +109,20 @@ function resolveQualityFromStream(stream: StreamInfo): AudioQuality {
 
 export class SongCache {
   private readonly dir: string;
+  private readonly index: Map<string, CacheIndexEntry> = new Map<string, CacheIndexEntry>();
+  private readonly activePathCounts: Map<string, number> = new Map<string, number>();
   private readonly inflight: Map<string, Promise<string | null>> = new Map<string, Promise<string | null>>();
+
+  private indexBuilt: boolean = false;
+  private totalBytes: number = 0;
+  private clearEpoch: number = 0;
+  private prefetchEpoch: number = 0;
+  private metaFlushTimer: number = -1;
+
+  private activeDownloadPromise: Promise<string | null> | null = null;
+  private activeDownloadIsPrefetch: boolean = false;
+  private activeDownloadClient: http.HttpRequest | null = null;
+  private activeDownloadAborted: boolean = false;
 
   constructor(cacheDir: string) {
     this.dir = `${cacheDir}/songs`;
@@ -107,8 +143,136 @@ export class SongCache {
     }
   }
 
-  lookup(source: string, trackId: string, quality: AudioQuality): CachedSong | null {
+  private ensureIndex(): void {
+    if (this.indexBuilt) {
+      return;
+    }
+    this.indexBuilt = true;
+    this.index.clear();
+    this.totalBytes = 0;
     this.ensureDir();
+
+    let names: string[] = [];
+    try {
+      names = fs.listFileSync(this.dir);
+    } catch (_) {
+      return;
+    }
+
+    for (let i = 0; i < names.length; i++) {
+      const name = names[i];
+      const fullPath = `${this.dir}/${name}`;
+      if (name.endsWith('.tmp')) {
+        try {
+          fs.unlinkSync(fullPath);
+        } catch (_) {
+          // Ignore orphan temp cleanup error
+        }
+        continue;
+      }
+      if (!name.endsWith('.json')) {
+        continue;
+      }
+      const key = name.substring(0, name.length - '.json'.length);
+      try {
+        const text = fs.readTextSync(fullPath);
+        const meta = JSON.parse(text) as CacheMetaDisk;
+        if (!meta || !isSafeFileName(meta.fileName)) {
+          this.safeUnlink(fullPath);
+          continue;
+        }
+        const audioPath = `${this.dir}/${meta.fileName}`;
+        if (!fs.accessSync(audioPath)) {
+          this.safeUnlink(fullPath);
+          continue;
+        }
+        const st = fs.statSync(audioPath);
+        if (st.size <= 0) {
+          this.safeUnlink(audioPath);
+          this.safeUnlink(fullPath);
+          continue;
+        }
+        const q: AudioQuality =
+          meta.quality === 'standard' || meta.quality === 'high' || meta.quality === 'lossless'
+            ? meta.quality
+            : 'high';
+        const entry: CacheIndexEntry = {
+          key: key,
+          audioPath: audioPath,
+          metaPath: fullPath,
+          fileName: meta.fileName,
+          source: typeof meta.source === 'string' ? meta.source : '',
+          trackId: typeof meta.trackId === 'string' ? meta.trackId : '',
+          quality: q,
+          type: typeof meta.type === 'string' ? meta.type : 'mp3',
+          bitRate: typeof meta.bitRate === 'number' && Number.isFinite(meta.bitRate) ? meta.bitRate : 0,
+          size: st.size,
+          gain: typeof meta.gain === 'number' && Number.isFinite(meta.gain) ? meta.gain : 0,
+          peak: typeof meta.peak === 'number' && Number.isFinite(meta.peak) ? meta.peak : 0,
+          accessedAt: typeof meta.accessedAt === 'number' && meta.accessedAt > 0
+            ? meta.accessedAt
+            : st.mtime * 1000,
+          dirty: false
+        };
+        this.index.set(key, entry);
+        this.totalBytes += st.size;
+      } catch (_) {
+        // Corrupt metadata JSON — remove cleanly
+        this.safeUnlink(fullPath);
+      }
+    }
+  }
+
+  private safeUnlink(path: string): void {
+    try {
+      if (fs.accessSync(path)) {
+        fs.unlinkSync(path);
+      }
+    } catch (_) {
+      // Ignore unlink error
+    }
+  }
+
+  pinPath(path: string): void {
+    if (!path || path.length === 0) {
+      return;
+    }
+    const prev = this.activePathCounts.get(path) ?? 0;
+    this.activePathCounts.set(path, prev + 1);
+  }
+
+  unpinPath(path: string): void {
+    if (!path || path.length === 0) {
+      return;
+    }
+    const prev = this.activePathCounts.get(path) ?? 0;
+    if (prev <= 1) {
+      this.activePathCounts.delete(path);
+    } else {
+      this.activePathCounts.set(path, prev - 1);
+    }
+  }
+
+  private isPinned(path: string): boolean {
+    return (this.activePathCounts.get(path) ?? 0) > 0;
+  }
+
+  cancelPrefetch(): void {
+    this.prefetchEpoch++;
+    if (this.activeDownloadIsPrefetch && this.activeDownloadClient !== null) {
+      this.activeDownloadAborted = true;
+      const client = this.activeDownloadClient;
+      this.activeDownloadClient = null;
+      try {
+        client.destroy();
+      } catch (_) {
+        // Ignore abort destroy error
+      }
+    }
+  }
+
+  lookup(source: string, trackId: string, quality: AudioQuality): CachedSong | null {
+    this.ensureIndex();
     const minRank = qualityRank(quality);
     const hash = hashKey(source, trackId);
 
@@ -118,88 +282,103 @@ export class SongCache {
       if (qualityRank(candidateQ) < minRank) {
         continue;
       }
-      const metaPath = `${this.dir}/${hash}-${candidateQ}.json`;
-      const cached = this.readCachedEntry(metaPath, source, trackId);
-      if (cached !== null) {
-        this.touchMeta(metaPath, cached);
-        return cached;
+      const key = `${hash}-${candidateQ}`;
+      const entry = this.index.get(key);
+      if (entry === undefined) {
+        continue;
       }
+      if (entry.source !== source || entry.trackId !== trackId) {
+        continue;
+      }
+      if (!isSafeFileName(entry.fileName)) {
+        this.removeIndexEntry(key, true);
+        continue;
+      }
+      let exists = false;
+      try {
+        exists = fs.accessSync(entry.audioPath);
+      } catch (_) {
+        exists = false;
+      }
+      if (!exists) {
+        this.removeIndexEntry(key, true);
+        continue;
+      }
+      const now = Date.now();
+      entry.accessedAt = now;
+      entry.dirty = true;
+      this.scheduleDirtyMetaFlush();
+      return {
+        path: entry.audioPath,
+        source: entry.source,
+        trackId: entry.trackId,
+        quality: entry.quality,
+        type: entry.type,
+        bitRate: entry.bitRate,
+        size: entry.size,
+        gain: entry.gain,
+        peak: entry.peak,
+        accessedAt: now
+      };
     }
     return null;
   }
 
-  private readCachedEntry(
-    metaPath: string,
-    expectedSource?: string,
-    expectedTrackId?: string
-  ): CachedSong | null {
-    try {
-      if (!fs.accessSync(metaPath)) {
-        return null;
-      }
-      const text = fs.readTextSync(metaPath);
-      const meta = JSON.parse(text) as CacheMetaDisk;
-      if (!meta || !meta.fileName) {
-        return null;
-      }
-      if (expectedSource !== undefined && expectedSource.length > 0 && meta.source !== expectedSource) {
-        return null;
-      }
-      if (expectedTrackId !== undefined && expectedTrackId.length > 0 && meta.trackId !== expectedTrackId) {
-        return null;
-      }
-      const audioPath = `${this.dir}/${meta.fileName}`;
-      if (!fs.accessSync(audioPath)) {
-        return null;
-      }
-      const st = fs.statSync(audioPath);
-      if (st.size <= 0) {
-        return null;
-      }
-      return {
-        path: audioPath,
-        source: meta.source || '',
-        trackId: meta.trackId || '',
-        quality: meta.quality || 'high',
-        type: meta.type || 'mp3',
-        bitRate: meta.bitRate || 0,
-        size: st.size,
-        gain: meta.gain || 0,
-        peak: meta.peak || 0,
-        accessedAt: Date.now()
-      };
-    } catch (_) {
-      return null;
+  private removeIndexEntry(key: string, unlinkFiles: boolean): void {
+    const entry = this.index.get(key);
+    if (entry === undefined) {
+      return;
     }
+    if (unlinkFiles) {
+      this.safeUnlink(entry.audioPath);
+      this.safeUnlink(entry.metaPath);
+    }
+    this.index.delete(key);
+    this.totalBytes = Math.max(0, this.totalBytes - entry.size);
   }
 
-  private touchMeta(metaPath: string, cached: CachedSong): void {
-    try {
-      const slashIdx = cached.path.lastIndexOf('/');
-      const fileName = slashIdx >= 0 ? cached.path.substring(slashIdx + 1) : cached.path;
-      const disk: CacheMetaDisk = {
-        source: cached.source,
-        trackId: cached.trackId,
-        quality: cached.quality,
-        type: cached.type,
-        bitRate: cached.bitRate,
-        size: cached.size,
-        gain: cached.gain,
-        peak: cached.peak,
-        accessedAt: Date.now(),
-        fileName: fileName
-      };
-      this.writeTextAtomic(metaPath, JSON.stringify(disk));
-    } catch (_) {
-      // Best-effort LRU touch
+  private scheduleDirtyMetaFlush(): void {
+    if (this.metaFlushTimer !== -1) {
+      return;
     }
+    this.metaFlushTimer = setTimeout(() => {
+      this.metaFlushTimer = -1;
+      this.flushDirtyMeta();
+    }, META_FLUSH_DELAY_MS);
+  }
+
+  flushDirtyMeta(): void {
+    if (this.metaFlushTimer !== -1) {
+      clearTimeout(this.metaFlushTimer);
+      this.metaFlushTimer = -1;
+    }
+    this.index.forEach((entry: CacheIndexEntry) => {
+      if (!entry.dirty) {
+        return;
+      }
+      entry.dirty = false;
+      const disk: CacheMetaDisk = {
+        source: entry.source,
+        trackId: entry.trackId,
+        quality: entry.quality,
+        type: entry.type,
+        bitRate: entry.bitRate,
+        size: entry.size,
+        gain: entry.gain,
+        peak: entry.peak,
+        accessedAt: entry.accessedAt,
+        fileName: entry.fileName
+      };
+      this.writeTextAtomic(entry.metaPath, JSON.stringify(disk));
+    });
   }
 
   async cacheRemote(
     source: string,
     trackId: string,
     stream: StreamInfo,
-    limitMB: number
+    limitMB: number,
+    isPrefetch: boolean = false
   ): Promise<string | null> {
     if (limitMB <= 0) {
       return null;
@@ -211,6 +390,12 @@ export class SongCache {
     if (streamHost.indexOf('googlevideo.com') >= 0) {
       return null;
     }
+    const limitBytes = limitMB * 1024 * 1024;
+    const maxSingleBytes = Math.min(limitBytes, MAX_CACHE_FILE_BYTES);
+    if (stream.size !== undefined && Number.isFinite(stream.size) && stream.size > maxSingleBytes) {
+      return null;
+    }
+
     const quality = resolveQualityFromStream(stream);
     const existing = this.lookup(source, trackId, quality);
     if (existing !== null) {
@@ -224,12 +409,54 @@ export class SongCache {
       return pending;
     }
 
-    const task = this.downloadAndStore(source, trackId, stream, quality, hash, limitMB);
+    // Strict concurrency cap of 1 for downloadAndStore()
+    if (this.activeDownloadPromise !== null) {
+      if (isPrefetch) {
+        return null;
+      }
+      if (this.activeDownloadIsPrefetch) {
+        this.cancelPrefetch();
+        try {
+          await this.activeDownloadPromise;
+        } catch (_) {
+          // Ignore cancelled prefetch error
+        }
+        if (this.activeDownloadPromise !== null) {
+          return null;
+        }
+      } else {
+        return null;
+      }
+    }
+
+    const capturedClearEpoch = this.clearEpoch;
+    const capturedPrefetchEpoch = this.prefetchEpoch;
+    const task = this.downloadAndStore(
+      source,
+      trackId,
+      stream,
+      quality,
+      hash,
+      inflightKey,
+      limitBytes,
+      maxSingleBytes,
+      isPrefetch,
+      capturedClearEpoch,
+      capturedPrefetchEpoch
+    );
     this.inflight.set(inflightKey, task);
+    this.activeDownloadPromise = task;
+    this.activeDownloadIsPrefetch = isPrefetch;
+    this.activeDownloadAborted = false;
     try {
       return await task;
     } finally {
       this.inflight.delete(inflightKey);
+      if (this.activeDownloadPromise === task) {
+        this.activeDownloadPromise = null;
+        this.activeDownloadIsPrefetch = false;
+        this.activeDownloadAborted = false;
+      }
     }
   }
 
@@ -239,10 +466,18 @@ export class SongCache {
     stream: StreamInfo,
     quality: AudioQuality,
     hash: string,
-    limitMB: number
+    indexKey: string,
+    limitBytes: number,
+    maxSingleBytes: number,
+    isPrefetch: boolean,
+    capturedClearEpoch: number,
+    capturedPrefetchEpoch: number
   ): Promise<string | null> {
     this.ensureDir();
+    this.ensureIndex();
     const client = http.createHttp();
+    this.activeDownloadClient = client;
+    let tempPath = '';
     try {
       const headers: Record<string, string> = {};
       if (stream.headers) {
@@ -258,8 +493,15 @@ export class SongCache {
         expectDataType: http.HttpDataType.ARRAY_BUFFER,
         connectTimeout: 15000,
         readTimeout: 60000,
-        maxLimit: 100 * 1024 * 1024
+        maxLimit: maxSingleBytes
       });
+
+      if (this.activeDownloadAborted || capturedClearEpoch !== this.clearEpoch) {
+        return null;
+      }
+      if (isPrefetch && capturedPrefetchEpoch !== this.prefetchEpoch) {
+        return null;
+      }
 
       if (resp.responseCode < 200 || resp.responseCode >= 300) {
         return null;
@@ -268,41 +510,45 @@ export class SongCache {
         return null;
       }
       const buf = resp.result as ArrayBuffer;
-      if (buf.byteLength <= 0) {
-        return null;
-      }
-      const limitBytes = limitMB * 1024 * 1024;
-      if (buf.byteLength > limitBytes) {
+      if (buf.byteLength <= 0 || buf.byteLength > maxSingleBytes) {
         return null;
       }
 
       const ext = normalizeExt(stream.type);
       const fileName = `${hash}-${quality}.${ext}`;
+      if (!isSafeFileName(fileName)) {
+        return null;
+      }
       const audioPath = `${this.dir}/${fileName}`;
-      const tempPath = `${audioPath}.tmp`;
+      tempPath = `${audioPath}.tmp`;
       const metaPath = `${this.dir}/${hash}-${quality}.json`;
+
+      if (this.isPinned(audioPath)) {
+        return audioPath;
+      }
 
       const file = fs.openSync(tempPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
       try {
         fs.writeSync(file.fd, buf);
-      } catch (writeErr) {
+      } finally {
         try {
           fs.closeSync(file);
         } catch (_) {
           // Ignore close error
         }
-        try {
-          if (fs.accessSync(tempPath)) {
-            fs.unlinkSync(tempPath);
-          }
-        } catch (_) {
-          // Ignore temp cleanup error
-        }
-        throw writeErr instanceof Error ? writeErr : new Error(String(writeErr));
       }
-      fs.closeSync(file);
-      fs.renameSync(tempPath, audioPath);
 
+      // Guard against clearAll() or stale prefetch happening during write
+      if (capturedClearEpoch !== this.clearEpoch || (isPrefetch && capturedPrefetchEpoch !== this.prefetchEpoch)) {
+        this.safeUnlink(tempPath);
+        tempPath = '';
+        return null;
+      }
+
+      fs.renameSync(tempPath, audioPath);
+      tempPath = '';
+
+      const accessedAt = Date.now();
       const disk: CacheMetaDisk = {
         source: source,
         trackId: trackId,
@@ -312,167 +558,147 @@ export class SongCache {
         size: buf.byteLength,
         gain: stream.gain || 0,
         peak: stream.peak || 0,
-        accessedAt: Date.now(),
+        accessedAt: accessedAt,
         fileName: fileName
       };
       this.writeTextAtomic(metaPath, JSON.stringify(disk));
+
+      // Update in-memory index & totalBytes
+      const prevEntry = this.index.get(indexKey);
+      if (prevEntry !== undefined) {
+        this.totalBytes = Math.max(0, this.totalBytes - prevEntry.size);
+      }
+      this.index.set(indexKey, {
+        key: indexKey,
+        audioPath: audioPath,
+        metaPath: metaPath,
+        fileName: fileName,
+        source: source,
+        trackId: trackId,
+        quality: quality,
+        type: ext,
+        bitRate: disk.bitRate,
+        size: disk.size,
+        gain: disk.gain,
+        peak: disk.peak,
+        accessedAt: accessedAt,
+        dirty: false
+      });
+      this.totalBytes += disk.size;
+
       this.prune(limitBytes);
       return audioPath;
     } catch (_) {
+      if (tempPath.length > 0) {
+        this.safeUnlink(tempPath);
+      }
       return null;
     } finally {
-      client.destroy();
+      if (this.activeDownloadClient === client) {
+        this.activeDownloadClient = null;
+      }
+      try {
+        client.destroy();
+      } catch (_) {
+        // Ignore client destroy error
+      }
     }
   }
 
   private writeTextAtomic(path: string, content: string): void {
     const tmp = `${path}.tmp`;
-    const file = fs.openSync(tmp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    let file: fs.File | null = null;
     try {
+      file = fs.openSync(tmp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
       fs.writeSync(file.fd, content);
-    } finally {
       fs.closeSync(file);
-    }
-    fs.renameSync(tmp, path);
-  }
-
-  private collectEntries(): CacheEntryInfo[] {
-    this.ensureDir();
-    const entries: CacheEntryInfo[] = [];
-    let names: string[] = [];
-    try {
-      names = fs.listFileSync(this.dir);
+      file = null;
+      fs.renameSync(tmp, path);
     } catch (_) {
-      return entries;
-    }
-    for (let i = 0; i < names.length; i++) {
-      const name = names[i];
-      if (!name.endsWith('.json')) {
-        continue;
-      }
-      const metaPath = `${this.dir}/${name}`;
-      try {
-        const text = fs.readTextSync(metaPath);
-        const meta = JSON.parse(text) as CacheMetaDisk;
-        const audioPath = `${this.dir}/${meta.fileName}`;
-        if (!fs.accessSync(audioPath)) {
-          fs.unlinkSync(metaPath);
-          continue;
-        }
-        const st = fs.statSync(audioPath);
-        entries.push({
-          audioPath: audioPath,
-          metaPath: metaPath,
-          size: st.size,
-          accessedAt: meta.accessedAt > 0 ? meta.accessedAt : st.mtime * 1000
-        });
-      } catch (_) {
-        // Ignore corrupt entry
-      }
-    }
-    return entries;
-  }
-
-  private cleanupOrphanTemps(): void {
-    const nowMs = Date.now();
-    const maxAgeMs = 5 * 60 * 1000;
-    let names: string[] = [];
-    try {
-      names = fs.listFileSync(this.dir);
-    } catch (_) {
-      return;
-    }
-    for (let i = 0; i < names.length; i++) {
-      const name = names[i];
-      if (!name.endsWith('.tmp')) {
-        continue;
-      }
-      const dotIdx = name.indexOf('.');
-      const inflightKey = dotIdx > 0 ? name.substring(0, dotIdx) : '';
-      const isInflight = inflightKey.length > 0 && this.inflight.has(inflightKey);
-      const fullPath = `${this.dir}/${name}`;
-      let shouldUnlink = !isInflight;
-      if (!shouldUnlink) {
+      if (file !== null) {
         try {
-          const st = fs.statSync(fullPath);
-          if (nowMs - st.mtime * 1000 > maxAgeMs) {
-            shouldUnlink = true;
-          }
-        } catch (_) {
-          // Ignore stat error
+          fs.closeSync(file);
+        } catch (_e) {
+          // Ignore close error
         }
       }
-      if (shouldUnlink) {
-        try {
-          fs.unlinkSync(fullPath);
-        } catch (_) {
-          // Ignore unlink error
-        }
-      }
+      this.safeUnlink(tmp);
     }
   }
 
   private prune(limitBytes: number): void {
-    this.cleanupOrphanTemps();
-    const entries = this.collectEntries();
-    let total = 0;
-    for (let i = 0; i < entries.length; i++) {
-      total += entries[i].size;
-    }
-    if (total <= limitBytes) {
+    this.ensureIndex();
+    if (this.totalBytes <= limitBytes) {
       return;
     }
-    entries.sort((a: CacheEntryInfo, b: CacheEntryInfo): number => a.accessedAt - b.accessedAt);
-    for (let i = 0; i < entries.length && total > limitBytes; i++) {
-      try {
-        fs.unlinkSync(entries[i].audioPath);
-      } catch (_) {
-        // Ignore
+    const entries: CacheIndexEntry[] = [];
+    this.index.forEach((entry: CacheIndexEntry) => {
+      entries.push(entry);
+    });
+    entries.sort((a: CacheIndexEntry, b: CacheIndexEntry): number => a.accessedAt - b.accessedAt);
+    for (let i = 0; i < entries.length && this.totalBytes > limitBytes; i++) {
+      const entry = entries[i];
+      if (this.isPinned(entry.audioPath)) {
+        continue;
       }
-      try {
-        fs.unlinkSync(entries[i].metaPath);
-      } catch (_) {
-        // Ignore
-      }
-      total -= entries[i].size;
+      this.safeUnlink(entry.audioPath);
+      this.safeUnlink(entry.metaPath);
+      this.index.delete(entry.key);
+      this.totalBytes = Math.max(0, this.totalBytes - entry.size);
     }
   }
 
   getCacheSizeBytes(): number {
-    this.ensureDir();
-    let total = 0;
-    try {
-      const names = fs.listFileSync(this.dir);
-      for (let i = 0; i < names.length; i++) {
-        if (names[i].endsWith('.json') || names[i].endsWith('.tmp')) {
-          continue;
-        }
-        try {
-          const st = fs.statSync(`${this.dir}/${names[i]}`);
-          total += st.size;
-        } catch (_) {
-          // Ignore individual stat error
-        }
-      }
-    } catch (_) {
-      return 0;
-    }
-    return total;
+    this.ensureIndex();
+    return this.totalBytes;
   }
 
   clearAll(): void {
+    this.clearEpoch++;
+    this.cancelPrefetch();
+    if (this.metaFlushTimer !== -1) {
+      clearTimeout(this.metaFlushTimer);
+      this.metaFlushTimer = -1;
+    }
     this.ensureDir();
+    this.ensureIndex();
+
+    const pinnedMetaFiles = new Set<string>();
+    const pinnedAudioFiles = new Set<string>();
+    const nextIndex = new Map<string, CacheIndexEntry>();
+    let nextBytes = 0;
+
+    this.index.forEach((entry: CacheIndexEntry, key: string) => {
+      if (this.isPinned(entry.audioPath)) {
+        nextIndex.set(key, entry);
+        nextBytes += entry.size;
+        pinnedAudioFiles.add(entry.audioPath);
+        pinnedMetaFiles.add(entry.metaPath);
+      }
+    });
+
     try {
       const names = fs.listFileSync(this.dir);
       for (let i = 0; i < names.length; i++) {
-        try {
-          fs.unlinkSync(`${this.dir}/${names[i]}`);
-        } catch (_) {
-          // Ignore individual delete error
+        const fullPath = `${this.dir}/${names[i]}`;
+        if (this.isPinned(fullPath) || pinnedAudioFiles.has(fullPath) || pinnedMetaFiles.has(fullPath)) {
+          continue;
         }
+        this.safeUnlink(fullPath);
       }
     } catch (_) {
       // Ignore
     }
+
+    this.index.clear();
+    nextIndex.forEach((entry: CacheIndexEntry, key: string) => {
+      this.index.set(key, entry);
+    });
+    this.totalBytes = nextBytes;
+  }
+
+  destroy(): void {
+    this.cancelPrefetch();
+    this.flushDirtyMeta();
   }
 }

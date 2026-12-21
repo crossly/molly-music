@@ -26,6 +26,7 @@ const SEARCH_PER_PAGE = 30;
 const SEARCH_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 const SEARCH_CACHE_MAX = 50;
 const MAX_ZIP_BYTES = 50 * 1024 * 1024;     // 50 MB
+const MAX_ZIP_CD_BYTES = 16 * 1024 * 1024;  // 16 MB central directory guard
 const MAX_ZIP_ENTRIES = 2000;
 const MAX_EXTRACTED_BYTES = 150 * 1024 * 1024; // 150 MB zip-bomb guard
 
@@ -112,6 +113,46 @@ interface RawOrigin {
 
 const searchCache: Map<string, SearchCacheEntry> = new Map<string, SearchCacheEntry>();
 
+function isUnsafePathSegment(name: string): boolean {
+  return (
+    name.length === 0 ||
+    name === '.' ||
+    name === '..' ||
+    name.indexOf('/') >= 0 ||
+    name.indexOf('\\') >= 0 ||
+    name.indexOf('\0') >= 0
+  );
+}
+
+function pathExists(targetPath: string): boolean {
+  try {
+    return fs.accessSync(targetPath);
+  } catch (_) {
+    return false;
+  }
+}
+
+function safeCloseFile(file: fs.File | null): void {
+  if (file === null) {
+    return;
+  }
+  try {
+    fs.closeSync(file);
+  } catch (_) {
+    // ignore
+  }
+}
+
+function safeUnlink(targetPath: string): void {
+  try {
+    if (pathExists(targetPath)) {
+      fs.unlinkSync(targetPath);
+    }
+  } catch (_) {
+    // ignore
+  }
+}
+
 export function ensureDirectory(dirPath: string): void {
   try {
     if (!fs.accessSync(dirPath)) {
@@ -127,25 +168,41 @@ export function ensureDirectory(dirPath: string): void {
 }
 
 export function removeDirectoryRecursive(targetPath: string): void {
+  const clean = targetPath.trim();
+  if (
+    clean.length === 0 ||
+    clean === '/' ||
+    clean === '.' ||
+    clean === '..' ||
+    clean.endsWith('/.') ||
+    clean.endsWith('/..') ||
+    clean.indexOf('\0') >= 0
+  ) {
+    return;
+  }
   let stat: fs.Stat;
   try {
-    stat = fs.lstatSync(targetPath);
+    stat = fs.lstatSync(clean);
   } catch (_) {
     return;
   }
   try {
     if (stat.isSymbolicLink()) {
-      fs.unlinkSync(targetPath);
+      fs.unlinkSync(clean);
       return;
     }
     if (stat.isDirectory()) {
-      const entries = fs.listFileSync(targetPath);
+      const entries = fs.listFileSync(clean);
       for (let i = 0; i < entries.length; i++) {
-        removeDirectoryRecursive(`${targetPath}/${entries[i]}`);
+        const entry = entries[i];
+        if (isUnsafePathSegment(entry)) {
+          continue;
+        }
+        removeDirectoryRecursive(`${clean}/${entry}`);
       }
-      fs.rmdirSync(targetPath);
+      fs.rmdirSync(clean);
     } else {
-      fs.unlinkSync(targetPath);
+      fs.unlinkSync(clean);
     }
   } catch (_) {
     // ignore cleanup failures
@@ -161,7 +218,11 @@ function copyRecursive(srcPath: string, dstPath: string): void {
     ensureDirectory(dstPath);
     const entries = fs.listFileSync(srcPath);
     for (let i = 0; i < entries.length; i++) {
-      copyRecursive(`${srcPath}/${entries[i]}`, `${dstPath}/${entries[i]}`);
+      const entry = entries[i];
+      if (isUnsafePathSegment(entry)) {
+        throw new Error(`Unsafe entry name in plugin directory: "${entry}"`);
+      }
+      copyRecursive(`${srcPath}/${entry}`, `${dstPath}/${entry}`);
     }
   } else {
     fs.copyFileSync(srcPath, dstPath);
@@ -197,17 +258,22 @@ export function readPluginOrigin(pluginDir: string): PluginOrigin {
 function writePluginOrigin(pluginDir: string, origin: PluginOrigin): void {
   const originPath = `${pluginDir}/.origin.json`;
   const partPath = `${originPath}.part`;
-  const file = fs.openSync(
-    partPath,
-    fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC
-  );
+  let file: fs.File | null = null;
   try {
+    file = fs.openSync(
+      partPath,
+      fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC
+    );
     const bytes = stringToUtf8Bytes(JSON.stringify(origin, null, 2));
     fs.writeSync(file.fd, bytes.buffer);
-  } finally {
     fs.closeSync(file);
+    file = null;
+    fs.renameSync(partPath, originPath);
+  } catch (e) {
+    safeCloseFile(file);
+    safeUnlink(partPath);
+    throw e instanceof Error ? e : new Error(String(e));
   }
-  fs.renameSync(partPath, originPath);
 }
 
 export function parseGitHubRepo(input: string): string {
@@ -337,14 +403,24 @@ async function httpDownloadToFile(url: string, destPath: string): Promise<void> 
     if (!(resp.result instanceof ArrayBuffer) || resp.result.byteLength === 0) {
       throw new Error('Downloaded plugin archive is empty');
     }
-    const file = fs.openSync(
-      destPath,
-      fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC
-    );
+    if (resp.result.byteLength > MAX_ZIP_BYTES) {
+      throw new Error(`Downloaded plugin archive exceeds maximum size (${MAX_ZIP_BYTES} bytes)`);
+    }
+    const tmpPath = `${destPath}.tmp`;
+    let file: fs.File | null = null;
     try {
+      file = fs.openSync(
+        tmpPath,
+        fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC
+      );
       fs.writeSync(file.fd, resp.result);
-    } finally {
       fs.closeSync(file);
+      file = null;
+      fs.renameSync(tmpPath, destPath);
+    } catch (writeErr) {
+      safeCloseFile(file);
+      safeUnlink(tmpPath);
+      throw writeErr instanceof Error ? writeErr : new Error(String(writeErr));
     }
   } finally {
     try {
@@ -496,14 +572,20 @@ export async function fetchLatestRelease(repo: string): Promise<LatestReleaseInf
 }
 
 function locatePluginRoot(extractDir: string): string {
-  if (fs.accessSync(`${extractDir}/plugin.json`)) {
+  if (pathExists(`${extractDir}/plugin.json`)) {
     return extractDir;
   }
-  const entries = fs.listFileSync(extractDir);
+  let entries: string[] = [];
+  try {
+    entries = fs.listFileSync(extractDir);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    throw new Error(`Failed to inspect extracted plugin archive: ${msg}`);
+  }
   const candidateDirs: string[] = [];
   for (let i = 0; i < entries.length; i++) {
     const name = entries[i];
-    if (name.startsWith('.') || name === '__MACOSX') {
+    if (name.startsWith('.') || name === '__MACOSX' || isUnsafePathSegment(name)) {
       continue;
     }
     const full = `${extractDir}/${name}`;
@@ -516,7 +598,7 @@ function locatePluginRoot(extractDir: string): string {
       // skip
     }
   }
-  if (candidateDirs.length === 1 && fs.accessSync(`${candidateDirs[0]}/plugin.json`)) {
+  if (candidateDirs.length === 1 && pathExists(`${candidateDirs[0]}/plugin.json`)) {
     return candidateDirs[0];
   }
   throw new Error('Invalid plugin archive: plugin.json not found at root or single subfolder');
@@ -613,12 +695,15 @@ function validateZipEntriesSafe(zipPath: string): void {
     if (entryCount > MAX_ZIP_ENTRIES) {
       throw new Error(`Plugin archive contains too many entries (${entryCount})`);
     }
-    if (cdOffset + cdSize > size) {
+    if (cdSize > MAX_ZIP_CD_BYTES || cdOffset + cdSize > size) {
       throw new Error('Invalid plugin archive: corrupt ZIP central directory');
     }
 
     const cdBuf = new ArrayBuffer(cdSize);
     const readCd = fs.readSync(file.fd, cdBuf, { offset: cdOffset, length: cdSize });
+    if (readCd < cdSize) {
+      throw new Error('Invalid plugin archive: short read on ZIP central directory');
+    }
     const cd = new Uint8Array(cdBuf, 0, readCd);
 
     const cdByOffset: Map<number, CdEntryMeta> = new Map<number, CdEntryMeta>();
@@ -810,7 +895,7 @@ function validateZipEntriesSafe(zipPath: string): void {
       throw new Error('Invalid plugin archive: local file headers do not match central directory');
     }
   } finally {
-    fs.closeSync(file);
+    safeCloseFile(file);
   }
 }
 
@@ -823,7 +908,7 @@ function walkAndVerifyExtractedTree(currentPath: string, stats: ExtractWalkStats
     const entries = fs.listFileSync(currentPath);
     for (let i = 0; i < entries.length; i++) {
       const name = entries[i];
-      if (name === '.' || name === '..' || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) {
+      if (isUnsafePathSegment(name)) {
         throw new Error(`Unsafe extracted entry name: "${name}"`);
       }
       walkAndVerifyExtractedTree(`${currentPath}/${name}`, stats);
@@ -846,7 +931,13 @@ function verifyExtractedTreeSafe(extractDir: string): void {
 }
 
 function validatePluginSyntax(mainFilePath: string, mainRelPath: string): void {
-  const source = fs.readTextSync(mainFilePath);
+  let source: string;
+  try {
+    source = fs.readTextSync(mainFilePath);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    throw new Error(`Failed to read plugin entry ${mainRelPath}: ${msg}`);
+  }
   const isTs = mainRelPath.toLowerCase().endsWith('.ts');
   const wrapped = wrapPluginModule(source, isTs);
   const tempVmId = `molly_syntax_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
@@ -975,7 +1066,7 @@ export async function prepareFromZip(
   pluginsDir: string,
   existing?: PluginSource
 ): Promise<PendingPluginInstall> {
-  if (!fs.accessSync(zipPath)) {
+  if (!pathExists(zipPath)) {
     throw new Error(`ZIP file not found: ${zipPath}`);
   }
   ensureDirectory(pluginsDir);
@@ -997,13 +1088,16 @@ export function swapStagingWithBackup(
   pending: PendingPluginInstall,
   pluginsDir: string
 ): StagedSwapResult {
+  if (isUnsafePathSegment(pending.manifest.id)) {
+    throw new Error(`Unsafe plugin id: "${pending.manifest.id}"`);
+  }
   ensureDirectory(pluginsDir);
   const destDir = `${pluginsDir}/${pending.manifest.id}`;
   const backupDir = `${pluginsDir}/.backup-${pending.manifest.id}-${Date.now()}`;
   let hadBackup = false;
 
   try {
-    if (fs.accessSync(destDir)) {
+    if (pathExists(destDir)) {
       moveDirectory(destDir, backupDir);
       hadBackup = true;
     }
@@ -1024,16 +1118,16 @@ export function swapStagingWithBackup(
     };
   } catch (e) {
     // Roll back on failure (also clean up any partially copied destDir)
-    if (hadBackup && fs.accessSync(backupDir)) {
+    if (hadBackup && pathExists(backupDir)) {
       try {
-        if (fs.accessSync(destDir)) {
+        if (pathExists(destDir)) {
           removeDirectoryRecursive(destDir);
         }
         moveDirectory(backupDir, destDir);
       } catch (_) {
         // ignore rollback error
       }
-    } else if (!hadBackup && fs.accessSync(destDir)) {
+    } else if (!hadBackup && pathExists(destDir)) {
       removeDirectoryRecursive(destDir);
     }
     removeDirectoryRecursive(pending.stagingDir);

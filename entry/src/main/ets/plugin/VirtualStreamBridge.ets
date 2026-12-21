@@ -40,6 +40,10 @@ interface ParsedFfmpegInput {
 }
 
 const ENTRY_TTL_MS = 10 * 60 * 1000;
+const PRUNE_INTERVAL_MS = 60 * 1000;
+const MAX_REGISTRY_ENTRIES = 128;
+const MAX_COVER_BYTES = 10 * 1024 * 1024;
+const MAX_COVER_BASE64_CHARS = 14 * 1024 * 1024;
 const LOOPBACK_URL_RE = /^https?:\/\/127\.0\.0\.1:\d+/i;
 const HTTP_URL_RE = /^https?:\/\//i;
 const VIRTUAL_PLACEHOLDER_TEXT = 'MOLLY_VIRTUAL_STREAM';
@@ -319,8 +323,13 @@ function sniffImageExtension(bytes: Uint8Array): string {
 
 export class VirtualStreamBridge {
   private static registry: Map<string, RegistryEntry> = new Map<string, RegistryEntry>();
+  private static lastPruneAt: number = 0;
 
-  private static pruneStale(now: number): void {
+  private static pruneStale(now: number, force: boolean = false): void {
+    if (!force && now - VirtualStreamBridge.lastPruneAt < PRUNE_INTERVAL_MS) {
+      return;
+    }
+    VirtualStreamBridge.lastPruneAt = now;
     const staleKeys: string[] = [];
     VirtualStreamBridge.registry.forEach((entry: RegistryEntry, key: string) => {
       if (now - entry.createdAt > ENTRY_TTL_MS) {
@@ -329,6 +338,23 @@ export class VirtualStreamBridge {
     });
     for (let i = 0; i < staleKeys.length; i++) {
       VirtualStreamBridge.registry.delete(staleKeys[i]);
+    }
+  }
+
+  private static evictOldestIfNeeded(): void {
+    while (VirtualStreamBridge.registry.size >= MAX_REGISTRY_ENTRIES) {
+      let oldestKey: string = '';
+      let oldestAt: number = Number.MAX_SAFE_INTEGER;
+      VirtualStreamBridge.registry.forEach((entry: RegistryEntry, key: string) => {
+        if (entry.createdAt < oldestAt) {
+          oldestAt = entry.createdAt;
+          oldestKey = key;
+        }
+      });
+      if (oldestKey.length === 0) {
+        break;
+      }
+      VirtualStreamBridge.registry.delete(oldestKey);
     }
   }
 
@@ -344,7 +370,7 @@ export class VirtualStreamBridge {
       return;
     }
     const now = Date.now();
-    VirtualStreamBridge.pruneStale(now);
+    VirtualStreamBridge.pruneStale(now, VirtualStreamBridge.registry.size >= MAX_REGISTRY_ENTRIES);
     const existing = VirtualStreamBridge.registry.get(key);
     if (
       existing !== undefined &&
@@ -353,6 +379,9 @@ export class VirtualStreamBridge {
       existing.ownerPluginId !== ownerPluginId
     ) {
       return;
+    }
+    if (existing === undefined) {
+      VirtualStreamBridge.evictOldestIfNeeded();
     }
     const target: VirtualStreamTarget = {
       url: cleanTarget,
@@ -373,14 +402,20 @@ export class VirtualStreamBridge {
     if (key.length === 0) {
       return null;
     }
+    let foundKey = key;
     let entry = VirtualStreamBridge.registry.get(key);
     if (entry === undefined && LOOPBACK_URL_RE.test(key)) {
       const originKey = extractLoopbackOrigin(key);
       if (originKey.length > 0 && originKey !== key) {
+        foundKey = originKey;
         entry = VirtualStreamBridge.registry.get(originKey);
       }
     }
     if (entry === undefined) {
+      return null;
+    }
+    if (now - entry.createdAt > ENTRY_TTL_MS) {
+      VirtualStreamBridge.registry.delete(foundKey);
       return null;
     }
     if (
@@ -494,45 +529,63 @@ export class VirtualStreamBridge {
   }
 
   static saveCoverFromBase64(dataDir: string, base64Text: string): string {
+    if (base64Text.length === 0 || base64Text.length > MAX_COVER_BASE64_CHARS + 1024 * 64) {
+      return '';
+    }
     let cleaned = base64Text.replace(/[\r\n\t ]+/g, '');
     const dataUriIdx = cleaned.indexOf(';base64,');
     if (dataUriIdx > 0 && dataUriIdx < 64 && cleaned.toLowerCase().startsWith('data:')) {
       cleaned = cleaned.substring(dataUriIdx + ';base64,'.length);
     }
-    if (cleaned.length === 0) {
+    if (cleaned.length === 0 || cleaned.length > MAX_COVER_BASE64_CHARS) {
       return '';
     }
 
-    const bytes = base64ToBytes(cleaned);
-    if (bytes.length === 0) {
+    let bytes: Uint8Array;
+    let hash: string;
+    try {
+      bytes = base64ToBytes(cleaned);
+      if (bytes.length === 0 || bytes.length > MAX_COVER_BYTES) {
+        return '';
+      }
+      hash = sha256Hex(cleaned).substring(0, 16);
+    } catch (_) {
       return '';
     }
 
     const ext = sniffImageExtension(bytes);
-    const hash = sha256Hex(cleaned).substring(0, 16);
 
     let cleanDir = dataDir.trim();
     while (cleanDir.length > 1 && cleanDir.endsWith('/')) {
       cleanDir = cleanDir.substring(0, cleanDir.length - 1);
+    }
+    if (cleanDir.length === 0) {
+      return '';
     }
     const coversDir = `${cleanDir}/covers`;
     ensureDirectory(coversDir);
 
     const outPath = `${coversDir}/${hash}.${ext}`;
     const tmpPath = `${outPath}.tmp`;
+    let file: fs.File | null = null;
     try {
-      const file = fs.openSync(
+      file = fs.openSync(
         tmpPath,
         fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC
       );
-      try {
-        fs.writeSync(file.fd, bytes.buffer);
-      } finally {
-        fs.closeSync(file);
-      }
+      fs.writeSync(file.fd, bytes.buffer);
+      fs.closeSync(file);
+      file = null;
       fs.renameSync(tmpPath, outPath);
       return outPath;
     } catch (_) {
+      if (file !== null) {
+        try {
+          fs.closeSync(file);
+        } catch (_c) {
+          // Ignore close error
+        }
+      }
       try {
         if (fs.accessSync(tmpPath)) {
           fs.unlinkSync(tmpPath);

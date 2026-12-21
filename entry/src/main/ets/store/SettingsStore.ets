@@ -1,4 +1,5 @@
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AppSettings,
   AppearanceMode,
@@ -7,6 +8,8 @@ import {
   StageStyle,
   createDefaultSettings
 } from '../model/MusicModels';
+
+const MAX_SETTINGS_FILE_BYTES: number = 1024 * 1024;
 
 export class SettingsStore {
   private readonly path: string;
@@ -19,6 +22,10 @@ export class SettingsStore {
     const defaults = createDefaultSettings();
     try {
       if (!fs.accessSync(this.path)) {
+        return defaults;
+      }
+      const st = fs.statSync(this.path);
+      if (st.size <= 0 || st.size > MAX_SETTINGS_FILE_BYTES) {
         return defaults;
       }
       const raw = fs.readTextSync(this.path);
@@ -119,7 +126,13 @@ export class SettingsStore {
         fs.closeSync(file);
       }
       fs.renameSync(tmp, this.path);
-    } catch (_) {
+    } catch (err) {
+      hilog.warn(
+        0x0001,
+        'SettingsStore',
+        'Failed to save settings: %{public}s',
+        err instanceof Error ? err.message : String(err)
+      );
       try {
         if (fs.accessSync(tmp)) {
           fs.unlinkSync(tmp);

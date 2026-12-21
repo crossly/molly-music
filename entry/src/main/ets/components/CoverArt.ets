@@ -9,41 +9,95 @@ import { AppStore } from '../store/AppStore';
 /**
  * Bounded in-memory LRU cache + in-flight deduplication loader for plugin cover images
  * requiring custom HTTP requestHeaders (Referer / Authorization / Cookie).
+ * Uses consumer ref-counting so evicted PixelMaps are released deterministically
+ * once no CoverArt instance references them, preventing native heap OOM.
  */
 class HeaderImageLoader {
   private static readonly MAX_ENTRIES: number = 60;
   private static cache: Map<string, image.PixelMap> = new Map<string, image.PixelMap>();
+  private static refCounts: Map<image.PixelMap, number> = new Map<image.PixelMap, number>();
+  private static evicted: Set<image.PixelMap> = new Set<image.PixelMap>();
   private static inflight: Map<string, Promise<image.PixelMap | null>> = new Map<string, Promise<image.PixelMap | null>>();
+  private static inflightWaiters: Map<string, number> = new Map<string, number>();
+
+  private static safeRelease(pm: image.PixelMap): void {
+    try {
+      pm.release().catch(() => {
+        // Ignore PixelMap release error
+      });
+    } catch (_e) {
+      // Ignore PixelMap release error
+    }
+  }
+
+  private static retain(pm: image.PixelMap, delta: number = 1): void {
+    if (delta <= 0) {
+      return;
+    }
+    const cur = HeaderImageLoader.refCounts.get(pm) ?? 0;
+    HeaderImageLoader.refCounts.set(pm, cur + delta);
+  }
+
+  static release(pm: image.PixelMap): void {
+    const cur = HeaderImageLoader.refCounts.get(pm);
+    if (cur === undefined) {
+      return;
+    }
+    const next = cur - 1;
+    if (next <= 0) {
+      HeaderImageLoader.refCounts.delete(pm);
+      if (HeaderImageLoader.evicted.has(pm)) {
+        HeaderImageLoader.evicted.delete(pm);
+        HeaderImageLoader.safeRelease(pm);
+      }
+    } else {
+      HeaderImageLoader.refCounts.set(pm, next);
+    }
+  }
 
   static getCached(key: string): image.PixelMap | null {
     const existing = HeaderImageLoader.cache.get(key);
     if (existing !== undefined) {
-      // Refresh LRU recency
+      // Refresh LRU recency and retain for caller
       HeaderImageLoader.cache.delete(key);
       HeaderImageLoader.cache.set(key, existing);
+      HeaderImageLoader.retain(existing, 1);
       return existing;
     }
     return null;
   }
 
-  static load(key: string, url: string, headers: Record<string, string>): Promise<image.PixelMap | null> {
+  static load(
+    key: string,
+    url: string,
+    headers: Record<string, string>,
+    maxSizePx: number
+  ): Promise<image.PixelMap | null> {
     const cached = HeaderImageLoader.getCached(key);
     if (cached !== null) {
       return Promise.resolve(cached);
     }
     const pending = HeaderImageLoader.inflight.get(key);
     if (pending !== undefined) {
+      const prevWaiters = HeaderImageLoader.inflightWaiters.get(key) ?? 0;
+      HeaderImageLoader.inflightWaiters.set(key, prevWaiters + 1);
       return pending;
     }
-    const promise: Promise<image.PixelMap | null> = HeaderImageLoader.fetchAndDecode(url, headers)
+    HeaderImageLoader.inflightWaiters.set(key, 1);
+    const promise: Promise<image.PixelMap | null> = HeaderImageLoader.fetchAndDecode(url, headers, maxSizePx)
       .then((pm: image.PixelMap | null): image.PixelMap | null => {
+        const waiters = HeaderImageLoader.inflightWaiters.get(key) ?? 1;
+        HeaderImageLoader.inflightWaiters.delete(key);
         HeaderImageLoader.inflight.delete(key);
         if (pm !== null) {
+          // Retain for all awaiting callers before putCache can evict anything
+          HeaderImageLoader.retain(pm, waiters);
           HeaderImageLoader.putCache(key, pm);
         }
         return pm;
       })
       .catch((): image.PixelMap | null => {
+        HeaderImageLoader.inflightWaiters.delete(key);
         HeaderImageLoader.inflight.delete(key);
         return null;
       });
@@ -51,9 +105,24 @@ class HeaderImageLoader {
     return promise;
   }
 
+  private static evictPixelMap(pm: image.PixelMap): void {
+    const rc = HeaderImageLoader.refCounts.get(pm) ?? 0;
+    if (rc <= 0) {
+      HeaderImageLoader.refCounts.delete(pm);
+      HeaderImageLoader.evicted.delete(pm);
+      HeaderImageLoader.safeRelease(pm);
+    } else {
+      HeaderImageLoader.evicted.add(pm);
+    }
+  }
+
   private static putCache(key: string, pm: image.PixelMap): void {
-    if (HeaderImageLoader.cache.has(key)) {
+    const prev = HeaderImageLoader.cache.get(key);
+    if (prev !== undefined) {
       HeaderImageLoader.cache.delete(key);
+      if (prev !== pm) {
+        HeaderImageLoader.evictPixelMap(prev);
+      }
     }
     while (HeaderImageLoader.cache.size >= HeaderImageLoader.MAX_ENTRIES) {
       const iter = HeaderImageLoader.cache.keys();
@@ -61,12 +130,22 @@ class HeaderImageLoader {
       if (oldest.done || oldest.value === undefined) {
         break;
       }
-      HeaderImageLoader.cache.delete(oldest.value);
+      const oldestKey = oldest.value;
+      const oldestPm = HeaderImageLoader.cache.get(oldestKey);
+      HeaderImageLoader.cache.delete(oldestKey);
+      if (oldestPm !== undefined && oldestPm !== pm) {
+        HeaderImageLoader.evictPixelMap(oldestPm);
+      }
     }
+    HeaderImageLoader.evicted.delete(pm);
     HeaderImageLoader.cache.set(key, pm);
   }
 
-  private static async fetchAndDecode(url: string, headers: Record<string, string>): Promise<image.PixelMap | null> {
+  private static async fetchAndDecode(
+    url: string,
+    headers: Record<string, string>,
+    maxSizePx: number
+  ): Promise<image.PixelMap | null> {
     const req = http.createHttp();
     let imgSource: image.ImageSource | null = null;
     try {
@@ -87,7 +166,28 @@ class HeaderImageLoader {
         return null;
       }
       imgSource = image.createImageSource(resp.result);
-      const pm = await imgSource.createPixelMap();
+      let decodingOptions: image.DecodingOptions | undefined = undefined;
+      try {
+        const info = await imgSource.getImageInfo();
+        const srcW = info.size.width;
+        const srcH = info.size.height;
+        const maxDim = Math.max(120, Math.min(1024, Math.round(maxSizePx)));
+        const longest = Math.max(srcW, srcH);
+        if (srcW > 0 && srcH > 0 && longest > maxDim) {
+          const scale = maxDim / longest;
+          decodingOptions = {
+            desiredSize: {
+              width: Math.max(1, Math.round(srcW * scale)),
+              height: Math.max(1, Math.round(srcH * scale))
+            }
+          };
+        }
+      } catch (_e) {
+        decodingOptions = undefined;
+      }
+      const pm = decodingOptions !== undefined
+        ? await imgSource.createPixelMap(decodingOptions)
+        : await imgSource.createPixelMap();
       return pm;
     } catch (_e) {
       return null;
@@ -147,6 +247,32 @@ export struct CoverArt {
   aboutToDisappear(): void {
     this.mounted = false;
     this.loadSeq += 1;
+    if (this.headerPixelMap !== null) {
+      this.releaseCurrentHeaderPixelMap();
+      this.loaded = false;
+      this.lastResolvedUrl = '';
+      this.lastHeadersKey = '';
+      this.lastUseHeaderLoader = false;
+    }
+  }
+
+  private releaseCurrentHeaderPixelMap(): void {
+    if (this.headerPixelMap !== null) {
+      const oldPm = this.headerPixelMap;
+      this.headerPixelMap = null;
+      HeaderImageLoader.release(oldPm);
+    }
+  }
+
+  private decodeMaxPx(): number {
+    const target = Math.max(120, Math.min(1024, Math.round(this.artSize * 2.5)));
+    if (target <= 256) {
+      return 256;
+    }
+    if (target <= 512) {
+      return 512;
+    }
+    return 1024;
   }
 
   @Monitor('url', 'sourceId', 'skipPluginHeaders', 'store.activeSourceId')
@@ -231,14 +357,15 @@ export struct CoverArt {
     const seq = this.loadSeq;
     this.loaded = false;
     this.failed = false;
-    this.headerPixelMap = null;
+    this.releaseCurrentHeaderPixelMap();
     this.useHeaderLoader = useHeader;
 
     if (!isHttp || !useHeader || headers === null) {
       return;
     }
 
-    const cacheKey = `${effSource}|${resolved}|${headersKey}`;
+    const maxPx = this.decodeMaxPx();
+    const cacheKey = `${effSource}|${resolved}|${headersKey}|${maxPx}`;
     const cached = HeaderImageLoader.getCached(cacheKey);
     if (cached !== null) {
       this.headerPixelMap = cached;
@@ -246,11 +373,15 @@ export struct CoverArt {
       return;
     }
 
-    HeaderImageLoader.load(cacheKey, resolved, headers).then((pm: image.PixelMap | null) => {
+    HeaderImageLoader.load(cacheKey, resolved, headers, maxPx).then((pm: image.PixelMap | null) => {
       if (!this.mounted || seq !== this.loadSeq) {
+        if (pm !== null) {
+          HeaderImageLoader.release(pm);
+        }
         return;
       }
       if (pm !== null) {
+        this.releaseCurrentHeaderPixelMap();
         this.headerPixelMap = pm;
         this.loaded = true;
       } else {

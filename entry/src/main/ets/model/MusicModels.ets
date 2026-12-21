@@ -578,9 +578,13 @@ export function artistsDisplay(artists: Artist[] | undefined): string {
   }
   const names: string[] = [];
   for (let i = 0; i < artists.length; i++) {
-    const n = artists[i].name;
-    if (n && n.length > 0) {
-      names.push(n);
+    const artist = artists[i];
+    if (!artist) {
+      continue;
+    }
+    const trimmed = typeof artist.name === 'string' ? artist.name.trim() : '';
+    if (trimmed.length > 0) {
+      names.push(trimmed);
     }
   }
   return names.join(' / ');
@@ -606,7 +610,7 @@ export function sizedImageUrl(url: string | undefined, size: number = 600): stri
   if (!url || url.length === 0) {
     return '';
   }
-  const target = size > 0 ? `${Math.round(size)}` : '600';
+  const target = Number.isFinite(size) && size >= 1 ? `${Math.round(size)}` : '600';
   return url
     .replace(/\{size\}/g, target)
     .replace(/%7[bB]size%7[dD]/g, target);

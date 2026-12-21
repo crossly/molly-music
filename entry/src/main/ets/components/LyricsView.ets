@@ -9,6 +9,7 @@ import { ThemeTokens } from '../common/ThemeTokens';
 import { MotionTokens } from '../common/MotionTokens';
 import { I18n } from '../common/I18n';
 import { findActiveLineIndex } from '../player/LyricsParser';
+import { AppLifecycleState } from '../common/AppLifecycleState';
 import { AppStore } from '../store/AppStore';
 
 /**
@@ -24,11 +25,13 @@ export struct LyricsView {
   @Local displayActiveIdx: number = -1;
 
   private listScroller: Scroller = new Scroller();
+  private initScrollTimer: number = -1;
   private resumeScrollTimer: number = -1;
   private frameSync: displaySync.DisplaySync | null = null;
   private lastVisualMs: number = 0;
   private lastTrackKey: string = '';
   @Local store: AppStore = AppStore.instance();
+  @Local lifecycle: AppLifecycleState = AppLifecycleState.connect();
 
   private frameCallback: (info: displaySync.IntervalInfo) => void = (info: displaySync.IntervalInfo) => {
     this.onVsyncFrame(info);
@@ -43,7 +46,8 @@ export struct LyricsView {
     this.displayActiveIdx = idx;
     if (idx >= 0) {
       this.lastScrolledIdx = idx;
-      setTimeout(() => {
+      this.initScrollTimer = setTimeout(() => {
+        this.initScrollTimer = -1;
         try {
           this.listScroller.scrollToIndex(idx + 1, false, ScrollAlign.CENTER);
         } catch (_e) {
@@ -56,6 +60,14 @@ export struct LyricsView {
 
   aboutToDisappear(): void {
     this.stopVsyncLoop();
+    if (this.initScrollTimer !== -1) {
+      clearTimeout(this.initScrollTimer);
+      this.initScrollTimer = -1;
+    }
+    this.clearResumeScrollTimer();
+  }
+
+  private clearResumeScrollTimer(): void {
     if (this.resumeScrollTimer !== -1) {
       clearTimeout(this.resumeScrollTimer);
       this.resumeScrollTimer = -1;
@@ -79,7 +91,7 @@ export struct LyricsView {
   }
 
   private updateVsyncState(): void {
-    if (this.store.isPlaying && !this.store.settings.reduceMotion) {
+    if (this.store.isPlaying && !this.store.settings.reduceMotion && !this.lifecycle.inBackground) {
       this.startVsyncLoop();
     } else {
       this.stopVsyncLoop();
@@ -116,7 +128,7 @@ export struct LyricsView {
   }
 
   private onVsyncFrame(_info: displaySync.IntervalInfo): void {
-    if (!this.store.isPlaying || this.store.settings.reduceMotion) {
+    if (!this.store.isPlaying || this.store.settings.reduceMotion || this.lifecycle.inBackground) {
       this.stopVsyncLoop();
       return;
     }
@@ -154,10 +166,10 @@ export struct LyricsView {
     }
   }
 
-  @Monitor('store.isPlaying', 'store.settings')
+  @Monitor('store.isPlaying', 'store.settings', 'lifecycle.inBackground')
   onPlaybackOrSettingsChanged(): void {
     this.updateVsyncState();
-    if (!this.store.isPlaying || this.store.settings.reduceMotion) {
+    if (!this.store.isPlaying || this.store.settings.reduceMotion || !this.lifecycle.inBackground) {
       this.syncImmediate(false);
     }
   }
@@ -200,10 +212,9 @@ export struct LyricsView {
 
   private pauseAutoScrollBriefly(): void {
     this.userScrolling = true;
-    if (this.resumeScrollTimer !== -1) {
-      clearTimeout(this.resumeScrollTimer);
-    }
+    this.clearResumeScrollTimer();
     this.resumeScrollTimer = setTimeout(() => {
+      this.resumeScrollTimer = -1;
       this.userScrolling = false;
       const idx = this.displayActiveIdx;
       if (idx >= 0) {
@@ -411,6 +422,7 @@ export struct LyricsView {
                 curve: MotionTokens.smoothCurve(this.store.settings.reduceMotion)
               })
               .onClick(() => {
+                this.clearResumeScrollTimer();
                 this.userScrolling = false;
                 this.smoothPosMs = line.atMs;
                 this.displayActiveIdx = idx;
@@ -466,7 +478,7 @@ export struct LyricsView {
         .padding({ left: 16, right: 16, top: 13, bottom: 13 })
         .margin({ bottom: 14 })
         .borderRadius(ThemeTokens.RADIUS_LG)
-        .backgroundEffect(ThemeTokens.glassDarkOverlay())
+        .backgroundColor('#CC1A1820')
         .border({ width: 0.8, color: '#38FFFFFF' })
         .shadow({
           radius: 22,

@@ -1,5 +1,6 @@
 import { NavItem, Playlist } from '../model/MusicModels';
 import { ThemeTokens } from '../common/ThemeTokens';
+import { MotionTokens } from '../common/MotionTokens';
 import { BreakpointSystem } from '../common/BreakpointSystem';
 import { I18n } from '../common/I18n';
 import { AppStore } from '../store/AppStore';
@@ -26,11 +27,43 @@ export struct LibraryTab {
   @Local renameTarget: Playlist | null = null;
   @Local renameDraft: string = '';
   @Local deleteTarget: Playlist | null = null;
+  @Local menuPlaylist: Playlist | null = null;
   @Local busy: boolean = false;
   @Local importingLocal: boolean = false;
 
   private store: AppStore = AppStore.instance();
   private insets: WindowInsets = WindowInsets.connect();
+
+  aboutToDisappear(): void {
+    this.menuPlaylist = null;
+  }
+
+  private animateUI(fn: () => void): void {
+    try {
+      this.getUIContext().animateTo({
+        duration: this.store.settings.reduceMotion ? 80 : MotionTokens.DURATION_FAST,
+        curve: MotionTokens.snappyCurve(this.store.settings.reduceMotion),
+        expectedFrameRateRange: { min: 60, max: 120, expected: 120 }
+      }, fn);
+    } catch (_e) {
+      fn();
+    }
+  }
+
+  private openPlaylistMenu(pl: Playlist): void {
+    this.animateUI(() => {
+      this.menuPlaylist = pl;
+    });
+  }
+
+  private closePlaylistMenu(): void {
+    if (this.menuPlaylist === null) {
+      return;
+    }
+    this.animateUI(() => {
+      this.menuPlaylist = null;
+    });
+  }
 
   private isLocalSourceActive(): boolean {
     const src = this.store.getActiveSource();
@@ -198,26 +231,115 @@ export struct LibraryTab {
   }
 
   @Builder
-  PlaylistActionMenu(pl: Playlist) {
-    Menu() {
-      if (this.store.activeCaps.renamePlaylist && !pl.fixed) {
-        MenuItem({ content: I18n.t('playlist.rename') })
-          .onClick(() => {
-            this.showCreateModal = false;
-            this.deleteTarget = null;
-            this.renameTarget = pl;
-            this.renameDraft = pl.name;
-          })
+  PlaylistActionRow(icon: Resource, label: string, onSelect: () => void, isDanger: boolean = false) {
+    Row({ space: 10 }) {
+      SymbolGlyph(icon)
+        .fontSize(15)
+        .fontColor([isDanger ? $r('app.color.accent_rose') : $r('app.color.text_primary')])
+      Text(label)
+        .fontSize(ThemeTokens.FONT_BODY)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(isDanger ? $r('app.color.accent_rose') : $r('app.color.text_primary'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+    .borderRadius(ThemeTokens.RADIUS_SM)
+    .onClick(() => {
+      onSelect();
+    })
+  }
+
+  @Builder
+  PlaylistActionPopoverOverlay() {
+    if (this.menuPlaylist !== null) {
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(ThemeTokens.modalBackdropColor(this.store.isDark))
+          .onClick(() => this.closePlaylistMenu())
+
+        Column({ space: 2 }) {
+          Text(this.menuPlaylist!.name)
+            .fontSize(ThemeTokens.FONT_CAPTION)
+            .fontWeight(600)
+            .fontColor($r('app.color.text_tertiary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+          Divider().color($r('app.color.divider_subtle')).margin({ left: 10, right: 10 })
+
+          if (this.store.activeCaps.renamePlaylist && !this.menuPlaylist!.fixed) {
+            this.PlaylistActionRow(
+              $r('sys.symbol.gearshape'),
+              I18n.t('playlist.rename'),
+              () => {
+                const target = this.menuPlaylist;
+                this.menuPlaylist = null;
+                if (target !== null) {
+                  this.showCreateModal = false;
+                  this.deleteTarget = null;
+                  this.renameTarget = target;
+                  this.renameDraft = target.name;
+                }
+              }
+            )
+            if (this.store.activeCaps.deletePlaylist) {
+              Divider().color($r('app.color.divider_subtle')).margin({ left: 38, right: 10 })
+            }
+          }
+
+          if (this.store.activeCaps.deletePlaylist && !this.menuPlaylist!.fixed) {
+            this.PlaylistActionRow(
+              $r('sys.symbol.trash'),
+              I18n.t('playlist.delete'),
+              () => {
+                const target = this.menuPlaylist;
+                this.menuPlaylist = null;
+                if (target !== null) {
+                  this.showCreateModal = false;
+                  this.renameTarget = null;
+                  this.deleteTarget = target;
+                }
+              },
+              true
+            )
+          }
+
+          Divider().color($r('app.color.divider_subtle')).margin({ left: 10, right: 10 })
+          Row() {
+            Text(I18n.t('common.cancel'))
+              .fontSize(ThemeTokens.FONT_BODY)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_secondary'))
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+          .padding({ top: 12, bottom: 12 })
+          .borderRadius(ThemeTokens.RADIUS_SM)
+          .onClick(() => this.closePlaylistMenu())
+        }
+        .width('82%')
+        .constraintSize({ maxWidth: 320 })
+        .padding(6)
+        .borderRadius(ThemeTokens.RADIUS_LG)
+        .backgroundColor(this.store.isDark ? '#22222A' : '#FFFFFF')
+        .border({ width: 0.9, color: ThemeTokens.glassBorderColor(this.store.isDark) })
+        .shadow({
+          radius: 26,
+          color: ThemeTokens.glassShadowColor(this.store.isDark),
+          offsetX: 0,
+          offsetY: 10
+        })
+        .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
       }
-      if (this.store.activeCaps.deletePlaylist && !pl.fixed) {
-        MenuItem({ content: I18n.t('playlist.delete') })
-          .contentFontColor($r('app.color.accent_rose'))
-          .onClick(() => {
-            this.showCreateModal = false;
-            this.renameTarget = null;
-            this.deleteTarget = pl;
-          })
-      }
+      .width('100%')
+      .height('100%')
+      .transition(TransitionEffect.OPACITY)
     }
   }
 
@@ -667,9 +789,8 @@ export struct LibraryTab {
                   .width('100%')
                   .padding(12)
                   .borderRadius(ThemeTokens.RADIUS_LG)
-                  .backgroundColor(Color.Transparent)
-                  .backgroundEffect(ThemeTokens.glassSurface(this.store.isDark))
-                  .border({ width: 0.85, color: ThemeTokens.glassBorderColor(this.store.isDark) })
+                  .backgroundColor(ThemeTokens.surfacePillBg(this.store.isDark))
+                  .border({ width: 0.8, color: ThemeTokens.rimBorderColor(this.store.isDark) })
                   .shadow({
                     radius: 14,
                     color: ThemeTokens.glassShadowColor(this.store.isDark),
@@ -686,7 +807,7 @@ export struct LibraryTab {
                 }
               }, (tile: ShortcutTile) => tile.key)
             }
-            .columnsTemplate(this.insets.contentWidthVp() >= 580 ? '1fr 1fr 1fr 1fr' : (this.insets.contentWidthVp() >= 430 ? '1fr 1fr 1fr' : '1fr 1fr'))
+            .columnsTemplate(this.insets.contentWidthVp() >= 760 ? '1fr 1fr 1fr 1fr' : (this.insets.contentWidthVp() >= 560 ? '1fr 1fr 1fr' : '1fr 1fr'))
             .columnsGap(10)
             .rowsGap(10)
             .width('100%')
@@ -775,7 +896,7 @@ export struct LibraryTab {
               .alignItems(HorizontalAlign.Center)
             } else {
               Column({ space: 4 }) {
-                ForEach(this.store.myPlaylists, (pl: Playlist, idx: number) => {
+                ForEach(this.store.myPlaylists, (pl: Playlist) => {
                   Row({ space: 12 }) {
                     CoverArt({
                       url: pl.imageUrl,
@@ -811,8 +932,8 @@ export struct LibraryTab {
                       .width(34)
                       .height(34)
                       .backgroundColor(Color.Transparent)
-                      .bindMenu(() => {
-                        this.PlaylistActionMenu(pl);
+                      .onClick(() => {
+                        this.openPlaylistMenu(pl);
                       })
                     } else {
                       SymbolGlyph($r('sys.symbol.chevron_right'))
@@ -830,7 +951,7 @@ export struct LibraryTab {
                       title: pl.name
                     });
                   })
-                }, (pl: Playlist, idx: number) => `mypl_${idx}_${pl.id}`)
+                }, (pl: Playlist) => `mypl_${pl.id}`)
               }
               .width('100%')
               .padding(6)
@@ -894,6 +1015,10 @@ export struct LibraryTab {
       .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
+
+      if (this.menuPlaylist !== null) {
+        this.PlaylistActionPopoverOverlay()
+      }
 
       if (this.hasActiveModal()) {
         this.ActiveModalOverlay()

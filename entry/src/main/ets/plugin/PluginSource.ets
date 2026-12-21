@@ -844,6 +844,14 @@ export class PluginSource implements MusicSource {
     this.vm.close();
   }
 
+  isVmStarted(): boolean {
+    return this.vm.isStarted();
+  }
+
+  evictIfIdle(maxIdleMs: number, now: number = Date.now()): boolean {
+    return this.vm.evictIfIdle(maxIdleMs, now);
+  }
+
   // ---------- Helpers ----------
 
   private invoke(

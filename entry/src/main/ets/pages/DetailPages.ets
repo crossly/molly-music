@@ -15,6 +15,7 @@ import {
 } from '../model/MusicModels';
 import { DetailRoute } from '../store/AppStoreContract';
 import { ThemeTokens } from '../common/ThemeTokens';
+import { MotionTokens } from '../common/MotionTokens';
 import { BreakpointSystem } from '../common/BreakpointSystem';
 import { I18n } from '../common/I18n';
 import { AppStore } from '../store/AppStore';
@@ -55,7 +56,8 @@ export struct DetailPages {
   @Local showList: Show[] = [];
   @Local hasMore: boolean = false;
 
-  // Playlist rename/delete modals
+  // Playlist rename/delete modals & overflow popover
+  @Local overflowMenuOpen: boolean = false;
   @Local showRenameModal: boolean = false;
   @Local renameDraft: string = '';
   @Local showDeleteConfirm: boolean = false;
@@ -67,6 +69,37 @@ export struct DetailPages {
 
   aboutToAppear(): void {
     this.loadRoute(true);
+  }
+
+  aboutToDisappear(): void {
+    this.overflowMenuOpen = false;
+  }
+
+  private animateUI(fn: () => void): void {
+    try {
+      this.getUIContext().animateTo({
+        duration: this.store.settings.reduceMotion ? 80 : MotionTokens.DURATION_FAST,
+        curve: MotionTokens.snappyCurve(this.store.settings.reduceMotion),
+        expectedFrameRateRange: { min: 60, max: 120, expected: 120 }
+      }, fn);
+    } catch (_e) {
+      fn();
+    }
+  }
+
+  private toggleOverflowMenu(): void {
+    this.animateUI(() => {
+      this.overflowMenuOpen = !this.overflowMenuOpen;
+    });
+  }
+
+  private closeOverflowMenu(): void {
+    if (!this.overflowMenuOpen) {
+      return;
+    }
+    this.animateUI(() => {
+      this.overflowMenuOpen = false;
+    });
   }
 
   @Monitor('route')
@@ -87,6 +120,7 @@ export struct DetailPages {
     this.hasMore = false;
     this.errorText = '';
     this.artistTab = 'songs';
+    this.overflowMenuOpen = false;
   }
 
   private checkTracksLiked(tracks: Track[]): void {
@@ -483,31 +517,96 @@ export struct DetailPages {
   }
 
   @Builder
-  PlaylistOverflowMenu() {
-    Menu() {
-      if (this.playlistData !== null && this.playlistData!.mine && !this.playlistData!.fixed && this.store.activeCaps.renamePlaylist) {
-        MenuItem({ content: I18n.t('playlist.rename') })
-          .onClick(() => {
-            this.showDeleteConfirm = false;
-            this.renameDraft = this.playlistData!.name;
-            this.showRenameModal = true;
-          })
-      }
-      if (this.playlistData !== null && this.playlistData!.mine && !this.playlistData!.fixed && this.store.activeCaps.deletePlaylist) {
-        MenuItem({ content: I18n.t('playlist.delete') })
-          .contentFontColor($r('app.color.accent_rose'))
-          .onClick(() => {
-            this.showRenameModal = false;
-            this.showDeleteConfirm = true;
-          })
-      }
-      if (this.route.kind !== 'section') {
-        MenuItem({ content: I18n.t('common.refresh') })
-          .onClick(() => {
-            this.loadRoute(true);
-          })
-      }
+  OverflowMenuRow(icon: Resource, label: string, onSelect: () => void, isDanger: boolean = false) {
+    Row({ space: 10 }) {
+      SymbolGlyph(icon)
+        .fontSize(15)
+        .fontColor([isDanger ? $r('app.color.accent_rose') : $r('app.color.text_primary')])
+      Text(label)
+        .fontSize(ThemeTokens.FONT_BODY)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(isDanger ? $r('app.color.accent_rose') : $r('app.color.text_primary'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
     }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .borderRadius(ThemeTokens.RADIUS_SM)
+    .onClick(() => {
+      this.overflowMenuOpen = false;
+      onSelect();
+    })
+  }
+
+  @Builder
+  PlaylistOverflowPopoverOverlay() {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#12000000')
+        .onClick(() => this.closeOverflowMenu())
+
+      Column({ space: 2 }) {
+        if (this.playlistData !== null && this.playlistData!.mine && !this.playlistData!.fixed && this.store.activeCaps.renamePlaylist) {
+          this.OverflowMenuRow(
+            $r('sys.symbol.gearshape'),
+            I18n.t('playlist.rename'),
+            () => {
+              this.showDeleteConfirm = false;
+              this.renameDraft = this.playlistData!.name;
+              this.showRenameModal = true;
+            }
+          )
+          if ((this.store.activeCaps.deletePlaylist) || this.route.kind !== 'section') {
+            Divider().color($r('app.color.divider_subtle')).margin({ left: 38, right: 10 })
+          }
+        }
+        if (this.playlistData !== null && this.playlistData!.mine && !this.playlistData!.fixed && this.store.activeCaps.deletePlaylist) {
+          this.OverflowMenuRow(
+            $r('sys.symbol.trash'),
+            I18n.t('playlist.delete'),
+            () => {
+              this.showRenameModal = false;
+              this.showDeleteConfirm = true;
+            },
+            true
+          )
+          if (this.route.kind !== 'section') {
+            Divider().color($r('app.color.divider_subtle')).margin({ left: 38, right: 10 })
+          }
+        }
+        if (this.route.kind !== 'section') {
+          this.OverflowMenuRow(
+            $r('sys.symbol.arrow_clockwise'),
+            I18n.t('common.refresh'),
+            () => {
+              this.loadRoute(true);
+            }
+          )
+        }
+      }
+      .width(196)
+      .padding(6)
+      .margin({
+        top: 56,
+        right: (this.isWide ? ThemeTokens.PAGE_PADDING_H_WIDE : ThemeTokens.PAGE_PADDING_H) + (this.route.kind !== 'section' ? 48 : 0)
+      })
+      .borderRadius(ThemeTokens.RADIUS_LG)
+      .backgroundColor(this.store.isDark ? '#22222A' : '#FFFFFF')
+      .border({ width: 0.9, color: ThemeTokens.glassBorderColor(this.store.isDark) })
+      .shadow({
+        radius: 26,
+        color: ThemeTokens.glassShadowColor(this.store.isDark),
+        offsetX: 0,
+        offsetY: 10
+      })
+      .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
+    }
+    .width('100%')
+    .height('100%')
+    .transition(TransitionEffect.OPACITY)
   }
 
   @Builder
@@ -1013,22 +1112,29 @@ export struct DetailPages {
             this.playlistData!.mine && !this.playlistData!.fixed &&
             (this.store.activeCaps.renamePlaylist || this.store.activeCaps.deletePlaylist)) {
             Button({ type: ButtonType.Circle }) {
-              SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-                .fontSize(17)
-                .fontColor([$r('app.color.text_primary')])
+              SymbolGlyph(this.overflowMenuOpen ? $r('sys.symbol.xmark') : $r('sys.symbol.dot_grid_1x2'))
+                .fontSize(this.overflowMenuOpen ? 14 : 17)
+                .fontColor([this.overflowMenuOpen
+                  ? $r('app.color.accent_jasmine')
+                  : $r('app.color.text_primary')])
             }
             .width(38)
             .height(38)
             .backgroundColor(Color.Transparent)
             .backgroundEffect(ThemeTokens.glassPill(this.store.isDark))
-            .border({ width: 0.9, color: ThemeTokens.glassBorderColor(this.store.isDark) })
+            .border({
+              width: 0.9,
+              color: this.overflowMenuOpen
+                ? ThemeTokens.accentBorderColor(this.store.isDark)
+                : ThemeTokens.glassBorderColor(this.store.isDark)
+            })
             .shadow({
               radius: 14,
               color: ThemeTokens.glassShadowColor(this.store.isDark),
               offsetX: 0,
               offsetY: 4
             })
-            .bindMenu(this.PlaylistOverflowMenu)
+            .onClick(() => this.toggleOverflowMenu())
           }
 
           if (this.route.kind !== 'section') {
@@ -1920,6 +2026,10 @@ export struct DetailPages {
       .width('100%')
       .height('100%')
       .backgroundColor($r('app.color.surface_page'))
+
+      if (this.overflowMenuOpen) {
+        this.PlaylistOverflowPopoverOverlay()
+      }
 
       if (this.hasActiveModal()) {
         this.ActiveModalOverlay()

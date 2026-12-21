@@ -6,6 +6,20 @@
 
 const HEX_DIGITS = '0123456789abcdef';
 const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const BASE64_DECODE_TABLE: Int16Array = buildBase64DecodeTable();
+
+function buildBase64DecodeTable(): Int16Array {
+  const table = new Int16Array(128);
+  table.fill(-1);
+  for (let i = 0; i < BASE64_CHARS.length; i++) {
+    table[BASE64_CHARS.charCodeAt(i)] = i;
+  }
+  return table;
+}
+
+function decodeBase64Code(code: number): number {
+  return code < 128 ? BASE64_DECODE_TABLE[code] : -1;
+}
 
 export function stringToUtf8Bytes(text: string): Uint8Array {
   const out: number[] = [];
@@ -100,29 +114,40 @@ export function bytesToBase64(bytes: Uint8Array): string {
 
 export function base64ToBytes(b64: string): Uint8Array {
   const clean = b64.replace(/[\r\n\t ]+/g, '');
-  const out: number[] = [];
+  const len = clean.length;
+  if (len === 0) {
+    return new Uint8Array(0);
+  }
+  let pad = 0;
+  if (clean.charCodeAt(len - 1) === 61) {
+    pad++;
+    if (len > 1 && clean.charCodeAt(len - 2) === 61) {
+      pad++;
+    }
+  }
+  const outLen = Math.max(0, Math.floor((len * 3) / 4) - pad);
+  const res = new Uint8Array(outLen);
   let i = 0;
-  while (i < clean.length) {
-    const c0 = BASE64_CHARS.indexOf(clean.charAt(i++));
-    const c1 = i < clean.length ? BASE64_CHARS.indexOf(clean.charAt(i++)) : 0;
-    const ch2 = i < clean.length ? clean.charAt(i++) : '=';
-    const ch3 = i < clean.length ? clean.charAt(i++) : '=';
-    const c2 = ch2 === '=' ? 0 : BASE64_CHARS.indexOf(ch2);
-    const c3 = ch3 === '=' ? 0 : BASE64_CHARS.indexOf(ch3);
+  let o = 0;
+  while (i < len) {
+    const c0 = decodeBase64Code(clean.charCodeAt(i++));
+    const c1 = i < len ? decodeBase64Code(clean.charCodeAt(i++)) : 0;
+    const ch2 = i < len ? clean.charCodeAt(i++) : 61;
+    const ch3 = i < len ? clean.charCodeAt(i++) : 61;
+    const c2 = ch2 === 61 ? 0 : decodeBase64Code(ch2);
+    const c3 = ch3 === 61 ? 0 : decodeBase64Code(ch3);
     const triple = ((c0 & 0x3f) << 18) | ((c1 & 0x3f) << 12) | ((c2 & 0x3f) << 6) | (c3 & 0x3f);
-    out.push((triple >> 16) & 0xff);
-    if (ch2 !== '=') {
-      out.push((triple >> 8) & 0xff);
+    if (o < outLen) {
+      res[o++] = (triple >> 16) & 0xff;
     }
-    if (ch3 !== '=') {
-      out.push(triple & 0xff);
+    if (ch2 !== 61 && o < outLen) {
+      res[o++] = (triple >> 8) & 0xff;
+    }
+    if (ch3 !== 61 && o < outLen) {
+      res[o++] = triple & 0xff;
     }
   }
-  const res = new Uint8Array(out.length);
-  for (let j = 0; j < out.length; j++) {
-    res[j] = out[j];
-  }
-  return res;
+  return o === outLen ? res : res.slice(0, o);
 }
 
 // ---------- RFC 1321 MD5 ----------

@@ -163,7 +163,11 @@ export class PluginManager {
     const existing = this.plugins.get(pluginId);
     const hadExisting = existing !== undefined;
     if (existing !== undefined) {
-      existing.close();
+      try {
+        existing.close();
+      } catch (_) {
+        // ignore close failure
+      }
       this.plugins.delete(pluginId);
     }
 
@@ -219,13 +223,28 @@ export class PluginManager {
   }
 
   async removePlugin(id: string): Promise<void> {
-    const existing = this.plugins.get(id);
-    if (existing !== undefined) {
-      existing.close();
-      this.plugins.delete(id);
+    const cleanId = id.trim();
+    if (
+      cleanId.length === 0 ||
+      cleanId === '.' ||
+      cleanId === '..' ||
+      cleanId.indexOf('/') >= 0 ||
+      cleanId.indexOf('\\') >= 0 ||
+      cleanId.indexOf('\0') >= 0
+    ) {
+      throw new Error(`Invalid plugin id: ${id}`);
     }
-    removeDirectoryRecursive(`${this.pluginsDir}/${id}`);
-    removeDirectoryRecursive(`${this.pluginDataDir}/${id}`);
+    const existing = this.plugins.get(cleanId);
+    if (existing !== undefined) {
+      try {
+        existing.close();
+      } catch (_) {
+        // ignore close failure
+      }
+      this.plugins.delete(cleanId);
+    }
+    removeDirectoryRecursive(`${this.pluginsDir}/${cleanId}`);
+    removeDirectoryRecursive(`${this.pluginDataDir}/${cleanId}`);
   }
 
   async checkUpdates(): Promise<Record<string, string>> {
@@ -259,8 +278,31 @@ export class PluginManager {
 
   closeAll(): void {
     this.plugins.forEach((src: PluginSource) => {
-      src.close();
+      try {
+        src.close();
+      } catch (_) {
+        // ignore close failure so remaining plugins are closed
+      }
     });
+  }
+
+  evictIdlePlugins(protectedIds: Set<string>, maxIdleMs: number): number {
+    const now = Date.now();
+    let evicted = 0;
+    this.plugins.forEach((src: PluginSource) => {
+      if (protectedIds.has(src.id) || !src.isVmStarted()) {
+        return;
+      }
+      try {
+        if (src.evictIfIdle(maxIdleMs, now)) {
+          evicted++;
+          hilog.info(LOG_DOMAIN, LOG_TAG, 'Evicted idle plugin VM: %{public}s', src.id);
+        }
+      } catch (_) {
+        // ignore eviction error
+      }
+    });
+    return evicted;
   }
 
   // ---------- Internal helpers ----------
@@ -333,8 +375,12 @@ export class PluginManager {
 
   private async extractDemoPluginIfMissing(): Promise<void> {
     const demoDir = `${this.pluginsDir}/demo`;
-    if (fs.accessSync(`${demoDir}/plugin.json`)) {
-      return;
+    try {
+      if (fs.accessSync(`${demoDir}/plugin.json`)) {
+        return;
+      }
+    } catch (_) {
+      // Missing or inaccessible — proceed to extract
     }
     try {
       ensureDirectory(demoDir);
@@ -357,7 +403,11 @@ export class PluginManager {
           copyBuf.set(rawBytes);
           fs.writeSync(file.fd, copyBuf.buffer);
         } finally {
-          fs.closeSync(file);
+          try {
+            fs.closeSync(file);
+          } catch (_) {
+            // ignore close failure
+          }
         }
       }
       hilog.info(LOG_DOMAIN, LOG_TAG, 'Extracted bundled demo plugin to %{public}s', demoDir);
@@ -400,7 +450,13 @@ export class PluginManager {
 
   private loadPluginFromDir(pluginDir: string): PluginSource | null {
     const manifestPath = `${pluginDir}/plugin.json`;
-    if (!fs.accessSync(manifestPath)) {
+    let exists = false;
+    try {
+      exists = fs.accessSync(manifestPath);
+    } catch (_) {
+      exists = false;
+    }
+    if (!exists) {
       return null;
     }
     const manifestText = fs.readTextSync(manifestPath);

@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.1.2 (2026-12-22)
+
+### 架构与性能优化（Performance & Architecture）
+- **独立 Worker 线程 JSVM 隔离与二进制 `ArrayBuffer` 桥接**：将插件 `OH_JSVM` (V8) 引擎迁移至独立 `ThreadWorker` 执行，与主 UI 线程彻底解耦；新增 `resolveAsyncBinary`（`OH_JSVM_CreateArraybuffer` + 单次内存拷贝），消除大响应体的 Base64 编解码开销；支持心跳检测与异常卡死熔断自愈。
+- **插件按需懒加载与闲置回收**：冷启动仅激活当前音源（不再全量拉起所有已安装插件 VM），并持久化 `plugin-accounts.json` 账号徽章缓存；新增 30s 定时巡检与 90s 闲置 VM 回收，显著降低常驻内存与启动耗时。
+- **全面性能、内存与稳定性加固**（五路专项审查）：
+  - **渲染与动效**：`CoverArt` 引入引用计数 `PixelMap.release()` 与按显示尺寸降采样；`StageVisualizer` 缓存渐变并节流至 60Hz、移除循环内冗余 `save/restore`、切后台自动暂停黑胶/磁带/舞台/逐字歌词动画；`MiniPlayerBar` 与播放页进度条改用 GPU `.scale()`；全面移除高开销嵌套模糊与 API 12–17 `backgroundEffect(undefined)` 崩溃隐患。
+  - **播放与缓存**：`SongCache` 建立内存索引、异步 10s 节流 LRU 落盘、单并发可取消预取与 64MB 容量上限，并支持正在播放路径钉扎防误删；`PlaybackEngine` 增加异步锁、`reloadSeq` 与 `release()` 前句柄安全释放；`AVSessionManager` 增加最大 3 次退避重试；`LocalMusicSource` 改用异步拷贝并增加 5s 元数据超时；`LyricsParser`、`PluginTranspiler`、`CryptoUtil` 优化为低复杂度算法。
+  - **交互与菜单**：`HomeTab`、`LibraryTab`、`DetailPages`、`PluginsTab` 弹出菜单统一改用纯不透明页内液态玻璃浮层，消除半透明文字重影与系统子窗卡顿；`QueueSheet`、`CommentsView` 补齐稳定 `ForEach` 键与定时器清理；`EntryAbility` 严格按设备类型与 API 等级守护 `motion` 监听、语言切换与前后台状态。
+
+### 体验优化与横屏适配（UX & Responsive）
+- **小屏 / 阔直板横屏播放页全新双列布局**：针对 `heightVp < 520` 的常规直板与阔直板横屏，将 `封面 / 黑胶 / 磁带` 切换栏移至左侧竖排液态玻璃胶囊、主视觉居中右侧，释放纵向空间并显著放大封面与磁带比例；播控栏新增圆形音量图标，点击弹出居中对齐的**纵向液态玻璃音量条浮层**（百分比 + 底→顶滑块 + 一键静音）。折叠屏展开态与平板继续保持宽敞原布局。
+- **修复磁带机外框溢出与比例**：`CassetteDeckCard` 改为显式宽高比高度并替换嵌套 `backgroundEffect` 为烟熏玻璃渐变，修复各尺寸下外框截止与 `STEREO` 换行问题。
+- **紧凑横屏侧边栏优化**：`DuoCompactSideRail` 在矮横屏自动收拢图标尺寸与留白并裁剪中部滚动区，防止与底部头像重叠。
+
+### 修复（Fixes）
+- **修复插件 `host.t()` 多语言翻译返回空字符串**：修复 Worker 重构后 `translate` 同步桥误读 `p.key`（实际传入 `{ text }`）导致的「发现音乐」空白条、「私人电台」无名称及插件板块标题缺失问题（影响全部插件）。
+- **修复私人电台 2 列网格卡片文字挤压省略**：`StationCard` 在 `compact` 模式下改为两行便当卡片布局（上行图标 + 播放按钮，下行全宽标题与描述），完整展示电台名称与简介。
+- **修复折叠屏展开态侧边栏高亮停留在「发现」**：`Index.ets` 中 `SidebarItem` 改为传入 `activeKey` 并在 `@Builder` 内直读响应式状态，修复 `@ComponentV2` 下切换页面高亮不更新的问题。
+- **修复折叠屏展开态音乐库快捷入口截断**：调整 `LibraryTab` 快捷入口 3/4 列断点至 `560 / 760vp`，完整显示「我喜欢的音乐」。
+- **修复扫码登录弹窗提示文字裁切**：放大 `SignInDialog` 滚动区最大高度并补充 `.flexShrink(1)`，兼容竖屏与矮横屏。
+
 ## v0.1.1 (2026-12-21)
 
 ### 新增（Features）

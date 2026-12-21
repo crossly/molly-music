@@ -10,5 +10,11 @@ export const resolveAsync: (
   isError: boolean,
   payloadJson: string
 ) => boolean;
+export const resolveAsyncBinary: (
+  vmId: string,
+  callbackId: number,
+  payloadJson: string,
+  bodyBuffer: ArrayBuffer
+) => boolean;
 export const drainMicrotasks: (vmId: string) => boolean;
 export const destroyVM: (vmId: string) => boolean;

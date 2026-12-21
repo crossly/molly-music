@@ -112,19 +112,15 @@ export struct PlaylistCard {
         })
 
         if (this.playlist.trackCount !== undefined && this.playlist.trackCount > 0) {
-          Row() {
-            Text(`${this.playlist.trackCount}`)
-              .fontSize(ThemeTokens.FONT_MICRO)
-              .fontWeight(600)
-              .fontColor('#FFFFFF')
-              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-              .borderRadius(ThemeTokens.RADIUS_PILL)
-              .backgroundColor('#48000000')
-          }
-          .borderRadius(ThemeTokens.RADIUS_PILL)
-          .backgroundEffect(ThemeTokens.glassDarkSubtle())
-          .border({ width: 0.8, color: '#30FFFFFF' })
-          .margin({ right: 8, bottom: 8 })
+          Text(`${this.playlist.trackCount}`)
+            .fontSize(ThemeTokens.FONT_MICRO)
+            .fontWeight(600)
+            .fontColor('#FFFFFF')
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .borderRadius(ThemeTokens.RADIUS_PILL)
+            .backgroundColor('#8F000000')
+            .border({ width: 0.8, color: '#38FFFFFF' })
+            .margin({ right: 8, bottom: 8 })
         }
       }
 
@@ -234,21 +230,15 @@ export struct ShowCard {
         })
 
         Stack({ alignContent: Alignment.Center }) {
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.music_mic'))
-              .fontSize(12)
-              .fontColor(['#FFFFFF'])
-          }
-          .width('100%')
-          .height('100%')
-          .borderRadius(13)
-          .backgroundColor('#44000000')
+          SymbolGlyph($r('sys.symbol.music_mic'))
+            .fontSize(12)
+            .fontColor(['#FFFFFF'])
         }
         .width(26)
         .height(26)
         .borderRadius(13)
-        .backgroundEffect(ThemeTokens.glassDarkSubtle())
-        .border({ width: 0.8, color: '#30FFFFFF' })
+        .backgroundColor('#8F000000')
+        .border({ width: 0.8, color: '#38FFFFFF' })
         .margin({ top: 8, right: 8 })
       }
 
@@ -308,74 +298,111 @@ export struct StationCard {
     return this.store.radioName.length > 0 && this.store.radioName === this.station.name;
   }
 
-  build() {
-    Row({ space: 12 }) {
-      Stack({ alignContent: Alignment.Center }) {
-        if (this.station.imageUrl && this.station.imageUrl.length > 0) {
-          CoverArt({
-            url: this.station.imageUrl,
-            artSize: this.compact ? 48 : 56,
-            radius: ThemeTokens.RADIUS_SM,
-            fallbackSeed: this.station.id,
-            fallbackIcon: $r('sys.symbol.dot_radiowaves_left_and_right')
-          })
-        } else {
+  @Builder
+  StationBadge(iconSize: number) {
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.station.imageUrl && this.station.imageUrl.length > 0) {
+        CoverArt({
+          url: this.station.imageUrl,
+          artSize: iconSize,
+          radius: ThemeTokens.RADIUS_SM,
+          fallbackSeed: this.station.id,
+          fallbackIcon: $r('sys.symbol.dot_radiowaves_left_and_right')
+        })
+      } else {
+        SymbolGlyph($r('sys.symbol.dot_radiowaves_left_and_right'))
+          .fontSize(Math.round(iconSize * 0.45))
+          .fontColor(['#FFF0F3'])
+      }
+    }
+    .width(iconSize)
+    .height(iconSize)
+    .borderRadius(ThemeTokens.RADIUS_SM)
+    .backgroundColor('#28FFFFFF')
+    .border({ width: 0.6, color: '#26FFFFFF' })
+  }
+
+  @Builder
+  StationPlayButton() {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph($r('sys.symbol.play_fill'))
+        .fontSize(14)
+        .fontColor(['#141013'])
+    }
+    .width(34)
+    .height(34)
+    .borderRadius(17)
+    .backgroundColor('#FFFFFF')
+    .shadow({
+      radius: 10,
+      color: '#30000000',
+      offsetX: 0,
+      offsetY: 3
+    })
+  }
+
+  @Builder
+  StationTextMeta() {
+    Column({ space: 3 }) {
+      Row({ space: 6 }) {
+        Text(this.station.name)
+          .fontSize(ThemeTokens.FONT_SUBTITLE)
+          .fontWeight(600)
+          .fontColor('#FFFFFF')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+
+        if (this.isActiveRadio()) {
           SymbolGlyph($r('sys.symbol.dot_radiowaves_left_and_right'))
-            .fontSize(24)
-            .fontColor(['#FFF0F3'])
+            .fontSize(14)
+            .fontColor([ThemeTokens.ACCENT_DARK])
         }
       }
-      .width(this.compact ? 48 : 56)
-      .height(this.compact ? 48 : 56)
-      .borderRadius(ThemeTokens.RADIUS_SM)
-      .backgroundColor('#28FFFFFF')
-      .border({ width: 0.6, color: '#26FFFFFF' })
+      .width('100%')
 
-      Column({ space: 3 }) {
-        Row({ space: 6 }) {
-          Text(this.station.name)
-            .fontSize(ThemeTokens.FONT_SUBTITLE)
-            .fontWeight(600)
-            .fontColor('#FFFFFF')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
+      if (this.station.description && this.station.description.length > 0) {
+        Text(this.station.description)
+          .fontSize(ThemeTokens.FONT_CAPTION)
+          .fontColor('#CCFFFFFF')
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
 
-          if (this.isActiveRadio()) {
-            SymbolGlyph($r('sys.symbol.dot_radiowaves_left_and_right'))
-              .fontSize(14)
-              .fontColor([ThemeTokens.ACCENT_DARK])
+  build() {
+    Column() {
+      if (this.compact) {
+        // Vertical bento card for 2/3-column grids so titles & descriptions always get the full card width
+        Column({ space: 10 }) {
+          Row() {
+            this.StationBadge(44)
+            Blank()
+            this.StationPlayButton()
           }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          this.StationTextMeta()
         }
         .width('100%')
-
-        if (this.station.description && this.station.description.length > 0) {
-          Text(this.station.description)
-            .fontSize(ThemeTokens.FONT_CAPTION)
-            .fontColor('#CCFFFFFF')
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
+        .alignItems(HorizontalAlign.Start)
+      } else {
+        Row({ space: 12 }) {
+          this.StationBadge(56)
+          Column() {
+            this.StationTextMeta()
+          }
+          .layoutWeight(1)
+          this.StationPlayButton()
         }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
-
-      Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph($r('sys.symbol.play_fill'))
-          .fontSize(14)
-          .fontColor(['#141013'])
-      }
-      .width(34)
-      .height(34)
-      .borderRadius(17)
-      .backgroundColor('#FFFFFF')
-      .shadow({
-        radius: 10,
-        color: '#30000000',
-        offsetX: 0,
-        offsetY: 3
-      })
     }
     .width(this.cardWidth > 0 ? this.cardWidth : '100%')
     .padding(12)
@@ -513,7 +540,7 @@ export struct DailyFeatureCard {
         .height(92)
 
         Column({ space: 6 }) {
-          Text(this.section.title ?? I18n.t('nav.home'))
+          Text(this.section.title && this.section.title.length > 0 ? this.section.title : I18n.t('nav.home'))
             .fontSize(ThemeTokens.FONT_TITLE)
             .fontWeight(FontWeight.Bold)
             .fontColor('#FFFFFF')

@@ -10,6 +10,7 @@ import {
   Track
 } from '../model/MusicModels';
 import { ThemeTokens } from '../common/ThemeTokens';
+import { MotionTokens } from '../common/MotionTokens';
 import { I18n } from '../common/I18n';
 import { AppStore } from '../store/AppStore';
 import { CoverArt } from '../components/CoverArt';
@@ -30,8 +31,40 @@ export struct HomeTab {
   @Param bottomInset: number = 140;
 
   @Local importingLocal: boolean = false;
+  @Local openMenu: 'none' | 'source' | 'account' = 'none';
 
   private store: AppStore = AppStore.instance();
+
+  aboutToDisappear(): void {
+    this.openMenu = 'none';
+  }
+
+  private animateUI(fn: () => void): void {
+    try {
+      this.getUIContext().animateTo({
+        duration: this.store.settings.reduceMotion ? 80 : MotionTokens.DURATION_FAST,
+        curve: MotionTokens.snappyCurve(this.store.settings.reduceMotion),
+        expectedFrameRateRange: { min: 60, max: 120, expected: 120 }
+      }, fn);
+    } catch (_e) {
+      fn();
+    }
+  }
+
+  private toggleMenu(target: 'source' | 'account'): void {
+    this.animateUI(() => {
+      this.openMenu = this.openMenu === target ? 'none' : target;
+    });
+  }
+
+  private closeMenu(): void {
+    if (this.openMenu === 'none') {
+      return;
+    }
+    this.animateUI(() => {
+      this.openMenu = 'none';
+    });
+  }
 
   private handleImportLocal(): void {
     if (this.importingLocal) {
@@ -93,70 +126,190 @@ export struct HomeTab {
   }
 
   @Builder
-  SourceMenuBuilder() {
-    Menu() {
-      ForEach(this.enabledSources(), (src: SourceInfo) => {
-        MenuItem({
-          content: src.name,
-          symbolEndIcon: undefined
-        })
-          .selected(src.id === this.store.activeSourceId)
-          .onClick(() => {
-            this.store.switchSource(src.id);
-          })
-      }, (src: SourceInfo) => `src_menu_${src.id}`)
-
-      MenuItem({ content: I18n.t('home.openPlugins') })
-        .onClick(() => {
-          this.store.setTab('plugins');
-        })
+  PopoverMenuRow(label: string, onSelect: () => void, icon?: Resource, isDanger: boolean = false, isSelected: boolean = false) {
+    Row({ space: 10 }) {
+      if (icon !== undefined) {
+        SymbolGlyph(icon)
+          .fontSize(15)
+          .fontColor([isDanger
+            ? $r('app.color.accent_rose')
+            : (isSelected ? $r('app.color.accent_jasmine') : $r('app.color.text_primary'))])
+      } else {
+        Column()
+          .width(15)
+          .height(15)
+      }
+      Text(label)
+        .fontSize(ThemeTokens.FONT_BODY)
+        .fontWeight(isSelected ? 600 : FontWeight.Medium)
+        .fontColor(isDanger
+          ? $r('app.color.accent_rose')
+          : (isSelected ? $r('app.color.accent_jasmine') : $r('app.color.text_primary')))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
     }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .borderRadius(ThemeTokens.RADIUS_SM)
+    .onClick(() => {
+      this.openMenu = 'none';
+      onSelect();
+    })
   }
 
   @Builder
-  AccountMenuBuilder() {
-    Menu() {
-      if (this.store.account !== null) {
-        MenuItem({ content: this.store.account.name })
-          .enabled(false)
-        if (this.store.account.page && this.store.account.page.length > 0 && this.store.activeCaps.browse) {
-          MenuItem({ content: I18n.t('account.myPage') })
-            .onClick(() => {
-              this.store.pushDetail({
-                kind: 'browse',
-                id: this.store.account!.page!,
-                title: this.store.account!.name
-              });
-            })
-        }
-        if (this.store.activeCaps.signOut) {
-          MenuItem({ content: I18n.t('account.signOut') })
-            .contentFontColor($r('app.color.accent_rose'))
-            .onClick(() => {
-              this.store.openConfirmModal(
-                I18n.t('account.signOut'),
-                I18n.t('account.signOutConfirm'),
-                I18n.t('account.signOut'),
-                async () => {
-                  await this.store.signOutActive();
-                },
-                'signOut',
-                true
-              );
-            })
-        }
-      } else if (this.store.activeCaps.signIn) {
-        MenuItem({ content: I18n.t('account.signIn') })
-          .onClick(() => {
-            this.store.startSignIn();
-          })
-      } else {
-        MenuItem({ content: I18n.t('tab.plugins') })
-          .onClick(() => {
+  SourcePopoverOverlay() {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#12000000')
+        .onClick(() => this.closeMenu())
+
+      Column({ space: 2 }) {
+        ForEach(this.enabledSources(), (src: SourceInfo, idx: number) => {
+          Column() {
+            if (idx > 0) {
+              Divider().color($r('app.color.divider_subtle')).margin({ left: 38, right: 10 })
+            }
+            this.PopoverMenuRow(
+              src.name,
+              () => {
+                this.store.switchSource(src.id);
+              },
+              src.id === this.store.activeSourceId ? $r('sys.symbol.checkmark_circle_fill') : undefined,
+              false,
+              src.id === this.store.activeSourceId
+            )
+          }
+          .width('100%')
+        }, (src: SourceInfo) => `src_menu_${src.id}`)
+
+        Divider().color($r('app.color.divider_subtle')).margin({ left: 38, right: 10 })
+        this.PopoverMenuRow(
+          I18n.t('home.openPlugins'),
+          () => {
             this.store.setTab('plugins');
-          })
+          },
+          $r('sys.symbol.square_grid_2x2')
+        )
       }
+      .width(216)
+      .padding(6)
+      .margin({
+        top: ThemeTokens.PAGE_PADDING_TOP + 50,
+        right: (this.isWide ? ThemeTokens.PAGE_PADDING_H_WIDE : ThemeTokens.PAGE_PADDING_H) + 88
+      })
+      .borderRadius(ThemeTokens.RADIUS_LG)
+      .backgroundColor(this.store.isDark ? '#22222A' : '#FFFFFF')
+      .border({ width: 0.9, color: ThemeTokens.glassBorderColor(this.store.isDark) })
+      .shadow({
+        radius: 26,
+        color: ThemeTokens.glassShadowColor(this.store.isDark),
+        offsetX: 0,
+        offsetY: 10
+      })
+      .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
     }
+    .width('100%')
+    .height('100%')
+    .transition(TransitionEffect.OPACITY)
+  }
+
+  @Builder
+  AccountPopoverOverlay() {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#12000000')
+        .onClick(() => this.closeMenu())
+
+      Column({ space: 2 }) {
+        if (this.store.account !== null) {
+          Text(this.store.account.name)
+            .fontSize(ThemeTokens.FONT_CAPTION)
+            .fontWeight(600)
+            .fontColor($r('app.color.text_tertiary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+          Divider().color($r('app.color.divider_subtle')).margin({ left: 10, right: 10 })
+          if (this.store.account.page && this.store.account.page.length > 0 && this.store.activeCaps.browse) {
+            this.PopoverMenuRow(
+              I18n.t('account.myPage'),
+              () => {
+                this.store.pushDetail({
+                  kind: 'browse',
+                  id: this.store.account!.page!,
+                  title: this.store.account!.name
+                });
+              },
+              $r('sys.symbol.person')
+            )
+            if (this.store.activeCaps.signOut) {
+              Divider().color($r('app.color.divider_subtle')).margin({ left: 38, right: 10 })
+            }
+          }
+          if (this.store.activeCaps.signOut) {
+            this.PopoverMenuRow(
+              I18n.t('account.signOut'),
+              () => {
+                this.store.openConfirmModal(
+                  I18n.t('account.signOut'),
+                  I18n.t('account.signOutConfirm'),
+                  I18n.t('account.signOut'),
+                  async () => {
+                    await this.store.signOutActive();
+                  },
+                  'signOut',
+                  true
+                );
+              },
+              $r('sys.symbol.xmark'),
+              true
+            )
+          }
+        } else if (this.store.activeCaps.signIn) {
+          this.PopoverMenuRow(
+            I18n.t('account.signIn'),
+            () => {
+              this.store.startSignIn();
+            },
+            $r('sys.symbol.person')
+          )
+        } else {
+          this.PopoverMenuRow(
+            I18n.t('tab.plugins'),
+            () => {
+              this.store.setTab('plugins');
+            },
+            $r('sys.symbol.square_grid_2x2')
+          )
+        }
+      }
+      .width(204)
+      .padding(6)
+      .margin({
+        top: ThemeTokens.PAGE_PADDING_TOP + 50,
+        right: this.isWide ? ThemeTokens.PAGE_PADDING_H_WIDE : ThemeTokens.PAGE_PADDING_H
+      })
+      .borderRadius(ThemeTokens.RADIUS_LG)
+      .backgroundColor(this.store.isDark ? '#22222A' : '#FFFFFF')
+      .border({ width: 0.9, color: ThemeTokens.glassBorderColor(this.store.isDark) })
+      .shadow({
+        radius: 26,
+        color: ThemeTokens.glassShadowColor(this.store.isDark),
+        offsetX: 0,
+        offsetY: 10
+      })
+      .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
+    }
+    .width('100%')
+    .height('100%')
+    .transition(TransitionEffect.OPACITY)
   }
 
   @Builder
@@ -508,14 +661,19 @@ export struct HomeTab {
               .borderRadius(ThemeTokens.RADIUS_PILL)
               .backgroundColor(Color.Transparent)
               .backgroundEffect(ThemeTokens.glassPill(this.store.isDark))
-              .border({ width: 0.9, color: ThemeTokens.glassBorderColor(this.store.isDark) })
+              .border({
+                width: 0.9,
+                color: this.openMenu === 'source'
+                  ? ThemeTokens.accentBorderColor(this.store.isDark)
+                  : ThemeTokens.glassBorderColor(this.store.isDark)
+              })
               .shadow({
                 radius: 14,
                 color: ThemeTokens.glassShadowColor(this.store.isDark),
                 offsetX: 0,
                 offsetY: 4
               })
-              .bindMenu(this.SourceMenuBuilder)
+              .onClick(() => this.toggleMenu('source'))
             }
 
             Button({ type: ButtonType.Circle }) {
@@ -570,14 +728,19 @@ export struct HomeTab {
               .clip(true)
               .backgroundColor(Color.Transparent)
               .backgroundEffect(ThemeTokens.glassPill(this.store.isDark))
-              .border({ width: 0.9, color: ThemeTokens.glassBorderColor(this.store.isDark) })
+              .border({
+                width: 0.9,
+                color: this.openMenu === 'account'
+                  ? ThemeTokens.accentBorderColor(this.store.isDark)
+                  : ThemeTokens.glassBorderColor(this.store.isDark)
+              })
               .shadow({
                 radius: 14,
                 color: ThemeTokens.glassShadowColor(this.store.isDark),
                 offsetX: 0,
                 offsetY: 4
               })
-              .bindMenu(this.AccountMenuBuilder)
+              .onClick(() => this.toggleMenu('account'))
             }
           }
           .width('100%')
@@ -919,6 +1082,12 @@ export struct HomeTab {
       .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
+
+      if (this.openMenu === 'source') {
+        this.SourcePopoverOverlay()
+      } else if (this.openMenu === 'account') {
+        this.AccountPopoverOverlay()
+      }
     }
     .width('100%')
     .height('100%')

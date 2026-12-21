@@ -25,8 +25,9 @@ export struct SettingsPage {
   @Local bridgeTestVersion: string = '';
   @Local bridgeTestTools: string[] = [];
   @Local bridgeTestError: string = '';
+  @Local appVersionText: string = 'v0.1.2';
 
-  private appVersionLabel(): string {
+  private resolveAppVersionLabel(): string {
     try {
       const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
       if (info && info.versionName && info.versionName.length > 0) {
@@ -35,12 +36,13 @@ export struct SettingsPage {
     } catch (_e) {
       // Fallback to default version label
     }
-    return 'v0.1.1';
+    return 'v0.1.2';
   }
 
   private store: AppStore = AppStore.instance();
 
   aboutToAppear(): void {
+    this.appVersionText = this.resolveAppVersionLabel();
     this.draftBridgeUrl = this.store.settings.remoteBridgeUrl;
     this.draftBridgeToken = this.store.settings.remoteBridgeToken;
   }
@@ -446,7 +448,7 @@ export struct SettingsPage {
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
 
-              Text(this.appVersionLabel())
+              Text(this.appVersionText)
                 .fontSize(ThemeTokens.FONT_MICRO)
                 .fontWeight(600)
                 .fontColor($r('app.color.accent_jasmine'))

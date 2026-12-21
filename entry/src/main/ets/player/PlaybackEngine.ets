@@ -43,6 +43,7 @@ export interface PlaybackSnapshot {
 
 export interface PlaybackListener {
   onStateChanged: (snapshot: PlaybackSnapshot) => void;
+  onPositionChanged?: (positionMs: number, durationMs: number) => void;
   onTrackChanged: (track: Track | null) => void;
   onLyricsLoaded: (track: Track, parsed: ParsedLyrics) => void;
   onCacheChanged: () => void;
@@ -56,7 +57,9 @@ const FADE_STEP_MS: number = 28;
 const REMOTE_POLL_MS: number = 1000;
 const REMOTE_IDLE_POLL_MS: number = 3000;
 const CACHE_DELAY_MS: number = 2500;
-const SESSION_SAVE_THROTTLE_MS: number = 4000;
+const SESSION_SAVE_THROTTLE_MS: number = 15000;
+const MAX_RADIO_QUEUE_SIZE: number = 200;
+const MAX_RADIO_HISTORY: number = 50;
 const LRCLIB_TIMEOUT_MS: number = 6000;
 const LRCLIB_CACHE_MAX: number = 100;
 const LRCLIB_USER_AGENT: string = 'MollyMusic-HarmonyOS/1.0 (https://github.com/molly-music)';
@@ -81,7 +84,9 @@ export class PlaybackEngine {
 
   private avPlayer: media.AVPlayer | null = null;
   private avPlayerState: media.AVPlayerState = 'idle';
+  private ensureAvPlayerPromise: Promise<media.AVPlayer> | null = null;
   private openFileFd: number = -1;
+  private pinnedCachePath: string = '';
 
   // Queue state
   private queue: Track[] = [];
@@ -116,6 +121,7 @@ export class PlaybackEngine {
 
   // Control coordination
   private loadSeq: number = 0;
+  private reloadSeq: number = 0;
   private playStateSeq: number = 0;
   private isPausingFade: boolean = false;
   private activePlayerLoadSeq: number = -1;
@@ -132,6 +138,8 @@ export class PlaybackEngine {
   private pendingCacheTimer: number = -1;
   private fadeTimer: number = -1;
   private lastSessionSaveAt: number = 0;
+  private sessionSaving: boolean = false;
+  private sessionSavePending: boolean = false;
   private lastAvStateSyncAt: number = 0;
   private destroyed: boolean = false;
   private lrcLibCache: Map<string, LyricsData | null> = new Map<string, LyricsData | null>();
@@ -146,22 +154,32 @@ export class PlaybackEngine {
     await this.avSession.init(context, {
       onPlay: () => {
         if (!this.isPlaying) {
-          this.togglePlayPause();
+          this.togglePlayPause().catch(() => {
+            // Errors handled inside togglePlayPause
+          });
         }
       },
       onPause: () => {
         if (this.isPlaying) {
-          this.togglePlayPause();
+          this.togglePlayPause().catch(() => {
+            // Errors handled inside togglePlayPause
+          });
         }
       },
       onPlayNext: () => {
-        this.next();
+        this.next().catch(() => {
+          // Errors handled inside next
+        });
       },
       onPlayPrevious: () => {
-        this.prev();
+        this.prev().catch(() => {
+          // Errors handled inside prev
+        });
       },
       onSeek: (ms: number) => {
-        this.seekTo(ms);
+        this.seekTo(ms).catch(() => {
+          // Errors handled inside seekTo
+        });
       },
       onToggleFavorite: () => {
         this.listener.onToggleFavorite();
@@ -213,7 +231,9 @@ export class PlaybackEngine {
       this.isBuffering,
       this.positionMs,
       this.listener.isTrackLiked(track)
-    );
+    ).catch(() => {
+      // Best-effort AVSession sync
+    });
   }
 
   getCurrentTrack(): Track | null {
@@ -348,6 +368,7 @@ export class PlaybackEngine {
     if (tracks.length === 0) {
       return;
     }
+    this.avSession.resetBackgroundRetry();
     this.clearRadio();
     this.queue = tracks.slice();
     const safeStart = Math.max(0, Math.min(startIndex, this.queue.length - 1));
@@ -445,6 +466,20 @@ export class PlaybackEngine {
         this.order.push(newIdx);
         existingIds.add(t.id);
       }
+      // Trim older played radio tracks so memory stays bounded
+      if (this.order.length > MAX_RADIO_QUEUE_SIZE) {
+        const keepBefore = Math.min(this.at, MAX_RADIO_HISTORY);
+        const dropCount = Math.max(0, this.at - keepBefore);
+        if (dropCount > 0) {
+          this.order = this.order.slice(dropCount);
+          this.at -= dropCount;
+          this.compactQueue();
+        }
+        if (this.order.length > MAX_RADIO_QUEUE_SIZE) {
+          this.order = this.order.slice(0, MAX_RADIO_QUEUE_SIZE);
+          this.compactQueue();
+        }
+      }
       this.emitState();
       this.saveSession(true);
     } catch (_) {
@@ -456,7 +491,9 @@ export class PlaybackEngine {
 
   playNextInQueue(track: Track): void {
     if (this.queue.length === 0 || this.at < 0) {
-      this.playTrack(track);
+      this.playTrack(track).catch(() => {
+        // Errors handled inside loadCurrentTrack
+      });
       return;
     }
     const newIdx = this.queue.length;
@@ -468,7 +505,9 @@ export class PlaybackEngine {
 
   enqueueTrack(track: Track): void {
     if (this.queue.length === 0 || this.at < 0) {
-      this.playTrack(track);
+      this.playTrack(track).catch(() => {
+        // Errors handled inside loadCurrentTrack
+      });
       return;
     }
     const newIdx = this.queue.length;
@@ -725,6 +764,7 @@ export class PlaybackEngine {
 
   private async resumePlayback(): Promise<void> {
     const pSeq = ++this.playStateSeq;
+    this.avSession.resetBackgroundRetry();
     this.clearFade();
     this.isPausingFade = false;
     if (!this.avPlayer) {
@@ -917,7 +957,11 @@ export class PlaybackEngine {
     const safeSeekMs = Number.isFinite(seekMs) && seekMs > 0 ? Math.round(seekMs) : 0;
     this.clearFade();
     this.clearPendingCacheTimer();
+    this.songCache.cancelPrefetch();
     this.stopRemotePolling();
+    if (autoPlay) {
+      this.avSession.resetBackgroundRetry();
+    }
     this.activeRemoteSourceId = '';
     this.currentStreamUrl = '';
     this.isRecoveringStream = false;
@@ -937,7 +981,9 @@ export class PlaybackEngine {
 
     this.listener.onTrackChanged(track);
     this.emitState();
-    this.avSession.updateMetadata(track, this.durationMs);
+    this.avSession.updateMetadata(track, this.durationMs).catch(() => {
+      // Best-effort metadata update
+    });
     this.syncFavoriteState();
     this.saveSession(true);
 
@@ -962,7 +1008,9 @@ export class PlaybackEngine {
 
     // Radio auto-refill check
     if (this.radioStationId.length > 0) {
-      this.maybeRefillRadio();
+      this.maybeRefillRadio().catch(() => {
+        // Retry on next track advance
+      });
     }
 
     // Remote playback mode
@@ -986,7 +1034,7 @@ export class PlaybackEngine {
         this.currentQuality = cached.quality;
         this.isLossless = cached.quality === 'lossless' || cached.type === 'flac' || cached.type === 'wav';
         await this.loadLocalFileIntoPlayer(cached.path, seq);
-        this.prefetchNextTrack();
+        this.prefetchNextTrack(seq);
         return;
       }
 
@@ -1008,7 +1056,7 @@ export class PlaybackEngine {
       if (stream.url.startsWith('file://')) {
         const localPath = stream.url.substring('file://'.length);
         await this.loadLocalFileIntoPlayer(localPath, seq);
-        this.prefetchNextTrack();
+        this.prefetchNextTrack(seq);
         return;
       }
 
@@ -1035,15 +1083,20 @@ export class PlaybackEngine {
           return;
         }
         if (this.cacheMB > 0) {
-          this.songCache.cacheRemote(cacheSource, cacheTrackId, streamWithHeaders, this.cacheMB).then((path: string | null) => {
+          this.songCache.cacheRemote(cacheSource, cacheTrackId, streamWithHeaders, this.cacheMB, false).then((path: string | null) => {
             if (path !== null) {
               this.listener.onCacheChanged();
             }
           }).catch(() => {
             // Ignore background cache failure
+          }).finally(() => {
+            if (seq === this.loadSeq && !this.destroyed) {
+              this.prefetchNextTrack(seq);
+            }
           });
+        } else {
+          this.prefetchNextTrack(seq);
         }
-        this.prefetchNextTrack();
       }, CACHE_DELAY_MS);
     } catch (err) {
       if (seq !== this.loadSeq) {
@@ -1079,10 +1132,39 @@ export class PlaybackEngine {
   }
 
   private async ensureAvPlayer(): Promise<media.AVPlayer> {
+    if (this.destroyed) {
+      throw new Error('PlaybackEngine destroyed');
+    }
     if (this.avPlayer !== null && this.avPlayerState !== 'released') {
       return this.avPlayer;
     }
-    const player = await media.createAVPlayer();
+    if (this.ensureAvPlayerPromise !== null) {
+      return await this.ensureAvPlayerPromise;
+    }
+    const task = this.createAvPlayerInternal();
+    this.ensureAvPlayerPromise = task;
+    try {
+      return await task;
+    } finally {
+      if (this.ensureAvPlayerPromise === task) {
+        this.ensureAvPlayerPromise = null;
+      }
+    }
+  }
+
+  private async createAvPlayerInternal(): Promise<media.AVPlayer> {
+    let player: media.AVPlayer;
+    try {
+      player = await media.createAVPlayer();
+    } catch (err) {
+      throw err instanceof Error ? err : new Error(String(err));
+    }
+    if (this.destroyed) {
+      player.release().catch(() => {
+        // Ignore cleanup error
+      });
+      throw new Error('PlaybackEngine destroyed during AVPlayer creation');
+    }
     this.avPlayer = player;
     this.avPlayerState = 'idle';
     this.bindAvPlayerEvents(player);
@@ -1119,10 +1201,12 @@ export class PlaybackEngine {
         });
       } else if (state === 'prepared') {
         this.isRecoveringStream = false;
-        if (player.duration > 0) {
+        if (Number.isFinite(player.duration) && player.duration > 0) {
           this.durationMs = player.duration;
           const track = this.getCurrentTrack();
-          this.avSession.updateMetadata(track, this.durationMs);
+          this.avSession.updateMetadata(track, this.durationMs).catch(() => {
+            // Best-effort metadata update
+          });
         }
         this.applyEffectiveVolume();
         if (this.pendingSeekMs >= 0) {
@@ -1199,11 +1283,15 @@ export class PlaybackEngine {
       if (this.activePlayerLoadSeq !== this.loadSeq) {
         return;
       }
-      if (timeMs >= 0) {
+      if (Number.isFinite(timeMs) && timeMs >= 0) {
         const now = Date.now();
         this.positionMs = timeMs;
         this.positionAnchorWallMs = now;
-        this.emitState();
+        if (this.listener.onPositionChanged) {
+          this.listener.onPositionChanged(this.positionMs, this.durationMs);
+        } else {
+          this.emitState();
+        }
         if (now - this.lastAvStateSyncAt >= 5000) {
           this.lastAvStateSyncAt = now;
           this.syncFavoriteState();
@@ -1216,10 +1304,12 @@ export class PlaybackEngine {
       if (this.destroyed || this.activePlayerLoadSeq !== this.loadSeq) {
         return;
       }
-      if (durMs > 0) {
+      if (Number.isFinite(durMs) && durMs > 0) {
         this.durationMs = durMs;
         const track = this.getCurrentTrack();
-        this.avSession.updateMetadata(track, durMs);
+        this.avSession.updateMetadata(track, durMs).catch(() => {
+          // Best-effort metadata update
+        });
         this.emitState();
       }
     });
@@ -1228,14 +1318,18 @@ export class PlaybackEngine {
       if (this.destroyed || this.activePlayerLoadSeq !== this.loadSeq || this.isRecoveringStream) {
         return;
       }
-      if (infoType === media.BufferingInfoType.BUFFERING_START) {
-        this.isBuffering = true;
-        this.positionAnchorWallMs = Date.now();
-        this.emitState();
-      } else if (infoType === media.BufferingInfoType.BUFFERING_END) {
-        this.isBuffering = false;
-        this.positionAnchorWallMs = Date.now();
-        this.emitState();
+      try {
+        if (infoType === media.BufferingInfoType.BUFFERING_START) {
+          this.isBuffering = true;
+          this.positionAnchorWallMs = Date.now();
+          this.emitState();
+        } else if (infoType === media.BufferingInfoType.BUFFERING_END) {
+          this.isBuffering = false;
+          this.positionAnchorWallMs = Date.now();
+          this.emitState();
+        }
+      } catch (_) {
+        // Guard against unavailable BufferingInfoType enum in previewer/emulators
       }
     });
 
@@ -1345,23 +1439,51 @@ export class PlaybackEngine {
     });
   }
 
+  private pinPlaybackPath(path: string): void {
+    if (this.pinnedCachePath === path) {
+      return;
+    }
+    this.unpinPlaybackPath();
+    if (path.length > 0) {
+      this.songCache.pinPath(path);
+      this.pinnedCachePath = path;
+    }
+  }
+
+  private unpinPlaybackPath(): void {
+    if (this.pinnedCachePath.length > 0) {
+      const prev = this.pinnedCachePath;
+      this.pinnedCachePath = '';
+      this.songCache.unpinPath(prev);
+    }
+  }
+
   private async stopLocalPlayerForReload(): Promise<void> {
+    const rSeq = ++this.reloadSeq;
     this.activePlayerLoadSeq = -1;
-    if (this.avPlayer && this.avPlayerState !== 'idle' && this.avPlayerState !== 'released') {
+    const player = this.avPlayer;
+    if (player && this.avPlayerState !== 'idle' && this.avPlayerState !== 'released') {
       try {
-        await this.avPlayer.reset();
-        this.avPlayerState = 'idle';
-      } catch (_) {
-        try {
-          await this.avPlayer.release();
-        } catch (_e) {
-          // Ignore
+        await player.reset();
+        if (rSeq === this.reloadSeq && this.avPlayer === player) {
+          this.avPlayerState = 'idle';
         }
-        this.avPlayer = null;
-        this.avPlayerState = 'released';
+      } catch (_) {
+        if (rSeq === this.reloadSeq && this.avPlayer === player) {
+          this.avPlayer = null;
+          this.avPlayerState = 'released';
+          try {
+            await player.release();
+          } catch (_e) {
+            // Ignore
+          }
+        }
       }
     }
-    this.closeCurrentFd();
+    if (rSeq === this.reloadSeq) {
+      this.closeCurrentFd();
+      this.unpinPlaybackPath();
+    }
   }
 
   private closeCurrentFd(): void {
@@ -1377,16 +1499,47 @@ export class PlaybackEngine {
   }
 
   private async loadLocalFileIntoPlayer(filePath: string, seq: number): Promise<void> {
-    const player = await this.ensureAvPlayer();
+    let player = await this.ensureAvPlayer();
     if (seq !== this.loadSeq || this.destroyed) {
       return;
     }
+    if (this.avPlayerState !== 'idle') {
+      await this.stopLocalPlayerForReload();
+      if (seq !== this.loadSeq || this.destroyed) {
+        return;
+      }
+      player = await this.ensureAvPlayer();
+      if (seq !== this.loadSeq || this.destroyed) {
+        return;
+      }
+    }
     this.closeCurrentFd();
-    const opened = fs.openSync(filePath, fs.OpenMode.READ_ONLY);
-    this.openFileFd = opened.fd;
+    this.pinPlaybackPath(filePath);
+    let openedFd = -1;
+    try {
+      const opened = fs.openSync(filePath, fs.OpenMode.READ_ONLY);
+      openedFd = opened.fd;
+    } catch (openErr) {
+      this.unpinPlaybackPath();
+      throw openErr instanceof Error ? openErr : new Error(String(openErr));
+    }
+    this.openFileFd = openedFd;
     this.currentStreamUrl = `file://${filePath}`;
     this.activePlayerLoadSeq = seq;
-    player.url = `fd://${opened.fd}`;
+    try {
+      player.url = `fd://${openedFd}`;
+    } catch (assignErr) {
+      if (this.openFileFd === openedFd) {
+        this.openFileFd = -1;
+      }
+      try {
+        fs.closeSync(openedFd);
+      } catch (_) {
+        // Ignore close error
+      }
+      this.unpinPlaybackPath();
+      throw assignErr instanceof Error ? assignErr : new Error(String(assignErr));
+    }
   }
 
   private async loadRemoteUrlIntoPlayer(
@@ -1398,6 +1551,17 @@ export class PlaybackEngine {
     if (seq !== this.loadSeq || this.destroyed) {
       return;
     }
+    if (this.avPlayerState !== 'idle') {
+      await this.stopLocalPlayerForReload();
+      if (seq !== this.loadSeq || this.destroyed) {
+        return;
+      }
+      player = await this.ensureAvPlayer();
+      if (seq !== this.loadSeq || this.destroyed) {
+        return;
+      }
+    }
+    this.unpinPlaybackPath();
     this.currentStreamUrl = url;
     this.activePlayerLoadSeq = seq;
     if (headers !== null && Object.keys(headers).length > 0) {
@@ -1435,10 +1599,14 @@ export class PlaybackEngine {
 
   private onTrackCompleted(): void {
     if (this.repeat === RepeatMode.One) {
-      this.loadCurrentTrack(true, 0);
+      this.loadCurrentTrack(true, 0).catch(() => {
+        // Errors handled inside loadCurrentTrack
+      });
       return;
     }
-    this.next();
+    this.next().catch(() => {
+      // Errors handled inside next
+    });
   }
 
   private async startRemoteTrack(
@@ -1561,7 +1729,9 @@ export class PlaybackEngine {
                 this.durationMs = dur;
                 const lyricsSeq = ++this.loadSeq;
                 this.listener.onTrackChanged(newTrack);
-                this.avSession.updateMetadata(newTrack, dur);
+                this.avSession.updateMetadata(newTrack, dur).catch(() => {
+                  // Best-effort metadata update
+                });
                 this.fetchLyricsAsync(src, newTrack, lyricsSeq);
                 this.saveSession(true);
               }
@@ -1762,8 +1932,8 @@ export class PlaybackEngine {
     }
   }
 
-  private prefetchNextTrack(): void {
-    if (this.cacheMB <= 0 || this.at + 1 >= this.order.length) {
+  private prefetchNextTrack(seq: number): void {
+    if (this.destroyed || seq !== this.loadSeq || this.cacheMB <= 0 || this.at + 1 >= this.order.length) {
       return;
     }
     const nextIdx = this.order[this.at + 1];
@@ -1779,6 +1949,9 @@ export class PlaybackEngine {
       return;
     }
     src.stream(nextTrack.id, this.quality).then((stream: StreamInfo): Promise<string | null> => {
+      if (this.destroyed || seq !== this.loadSeq) {
+        return Promise.resolve(null);
+      }
       if (!stream || !stream.url || stream.url.startsWith('file://')) {
         return Promise.resolve(null);
       }
@@ -1793,7 +1966,7 @@ export class PlaybackEngine {
         gain: stream.gain,
         headers: headers !== null ? headers : undefined
       };
-      return this.songCache.cacheRemote(nextTrack.source, nextTrack.id, streamInfo, this.cacheMB);
+      return this.songCache.cacheRemote(nextTrack.source, nextTrack.id, streamInfo, this.cacheMB, true);
     }).then((saved: string | null) => {
       if (saved !== null) {
         this.listener.onCacheChanged();
@@ -1845,6 +2018,7 @@ export class PlaybackEngine {
     this.isLossless = false;
     this.clearFade();
     this.clearPendingCacheTimer();
+    this.songCache.cancelPrefetch();
     this.stopRemotePolling();
     this.activeRemoteSourceId = '';
     this.isPlaying = false;
@@ -1857,35 +2031,100 @@ export class PlaybackEngine {
     });
   }
 
+  private buildPersistedSession(): PersistedPlaybackSession {
+    return {
+      queue: this.queue.slice(),
+      order: this.order.slice(),
+      at: this.at,
+      shuffle: this.shuffle,
+      repeat: this.repeat,
+      positionMs: Math.round(this.positionMs),
+      radio: this.radioName,
+      radioSourceId: this.radioSourceId.length > 0 ? this.radioSourceId : undefined,
+      radioStationId: this.radioStationId.length > 0 ? this.radioStationId : undefined,
+      radioName: this.radioName.length > 0 ? this.radioName : undefined
+    };
+  }
+
   private saveSession(force: boolean): void {
     const now = Date.now();
     if (!force && now - this.lastSessionSaveAt < SESSION_SAVE_THROTTLE_MS) {
       return;
     }
     this.lastSessionSaveAt = now;
+    if (this.sessionSaving) {
+      this.sessionSavePending = true;
+      return;
+    }
+    const payload = this.buildPersistedSession();
+    this.writeSessionAsync(payload).catch(() => {
+      // Best-effort session persistence
+    });
+  }
+
+  private async writeSessionAsync(session: PersistedPlaybackSession): Promise<void> {
+    this.sessionSaving = true;
+    const tmp = `${this.sessionPath}.tmp`;
+    let file: fs.File | null = null;
     try {
-      const session: PersistedPlaybackSession = {
-        queue: this.queue,
-        order: this.order,
-        at: this.at,
-        shuffle: this.shuffle,
-        repeat: this.repeat,
-        positionMs: Math.round(this.positionMs),
-        radio: this.radioName,
-        radioSourceId: this.radioSourceId.length > 0 ? this.radioSourceId : undefined,
-        radioStationId: this.radioStationId.length > 0 ? this.radioStationId : undefined,
-        radioName: this.radioName.length > 0 ? this.radioName : undefined
-      };
-      const tmp = `${this.sessionPath}.tmp`;
-      const file = fs.openSync(tmp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-      try {
-        fs.writeSync(file.fd, JSON.stringify(session));
-      } finally {
-        fs.closeSync(file);
+      const json = JSON.stringify(session);
+      file = await fs.open(tmp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      await fs.write(file.fd, json);
+      await fs.close(file);
+      file = null;
+      await fs.rename(tmp, this.sessionPath);
+    } catch (_) {
+      if (file !== null) {
+        try {
+          await fs.close(file);
+        } catch (_e) {
+          // Ignore close error
+        }
       }
+      try {
+        if (fs.accessSync(tmp)) {
+          fs.unlinkSync(tmp);
+        }
+      } catch (_e) {
+        // Ignore cleanup error
+      }
+    } finally {
+      this.sessionSaving = false;
+      if (this.sessionSavePending && !this.destroyed) {
+        this.sessionSavePending = false;
+        const nextPayload = this.buildPersistedSession();
+        this.writeSessionAsync(nextPayload).catch(() => {
+          // Best-effort session persistence
+        });
+      }
+    }
+  }
+
+  private saveSessionSync(): void {
+    const tmp = `${this.sessionPath}.tmp`;
+    let file: fs.File | null = null;
+    try {
+      const json = JSON.stringify(this.buildPersistedSession());
+      file = fs.openSync(tmp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      fs.writeSync(file.fd, json);
+      fs.closeSync(file);
+      file = null;
       fs.renameSync(tmp, this.sessionPath);
     } catch (_) {
-      // Best-effort session persistence
+      if (file !== null) {
+        try {
+          fs.closeSync(file);
+        } catch (_e) {
+          // Ignore close error
+        }
+      }
+      try {
+        if (fs.accessSync(tmp)) {
+          fs.unlinkSync(tmp);
+        }
+      } catch (_e) {
+        // Ignore cleanup error
+      }
     }
   }
 
@@ -1957,7 +2196,9 @@ export class PlaybackEngine {
       this.emitState();
       if (track) {
         this.listener.onTrackChanged(track);
-        this.avSession.updateMetadata(track, this.durationMs);
+        this.avSession.updateMetadata(track, this.durationMs).catch(() => {
+          // Best-effort metadata update
+        });
         const src = this.listener.getSource(track.source);
         if (src) {
           this.fetchLyricsAsync(src, track, this.loadSeq);
@@ -1972,17 +2213,25 @@ export class PlaybackEngine {
 
   destroy(): void {
     this.destroyed = true;
-    this.saveSession(true);
+    this.sessionSavePending = false;
+    this.saveSessionSync();
     this.clearFade();
     this.clearPendingCacheTimer();
+    this.songCache.cancelPrefetch();
+    this.songCache.flushDirtyMeta();
     this.stopRemotePolling();
-    this.closeCurrentFd();
+    this.unpinPlaybackPath();
     if (this.avPlayer) {
       const p = this.avPlayer;
       this.avPlayer = null;
-      p.release().catch(() => {
-        // Ignore
+      this.avPlayerState = 'released';
+      p.release().then(() => {
+        this.closeCurrentFd();
+      }).catch(() => {
+        this.closeCurrentFd();
       });
+    } else {
+      this.closeCurrentFd();
     }
     this.avSession.destroy().catch(() => {
       // Ignore

@@ -21,6 +21,8 @@ const DEFAULT_LINE_SPAN_MS: number = 6000;
 const TRANSLATION_MATCH_WINDOW_MS: number = 1500;
 const QUIET_SPAN_MIN_MS: number = 8000;
 const WORD_SPREAD_RATIO: number = 0.85;
+const MAX_LYRICS_TEXT_LEN: number = 512 * 1024;
+const MAX_LYRICS_LINES: number = 5000;
 
 const JAPANESE_KANA_RE: RegExp = /[\u3040-\u309F\u30A0-\u30FF]/;
 const TIMESTAMP_RE: RegExp = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
@@ -80,16 +82,17 @@ function parseFractionToMs(frac: string | undefined): number {
 }
 
 function parseRawLrcWithMarkers(lrcText: string | undefined): RawLrcResult {
-  if (!lrcText || lrcText.length === 0) {
+  if (!lrcText || lrcText.length === 0 || lrcText.length > MAX_LYRICS_TEXT_LEN) {
     return { lines: [], endMarkers: [] };
   }
   const out: RawLrcLine[] = [];
   const endMarkers: number[] = [];
   let offsetMs = 0;
   const rawLines = lrcText.split(/\r?\n/);
+  const scanLimit = Math.min(rawLines.length, MAX_LYRICS_LINES * 2);
 
   // First pass: check for [offset:±ms] metadata tag
-  for (let i = 0; i < rawLines.length; i++) {
+  for (let i = 0; i < scanLimit; i++) {
     const offsetMatch = OFFSET_TAG_RE.exec(rawLines[i]);
     if (offsetMatch !== null) {
       const parsedOffset = Number.parseInt(offsetMatch[1], 10);
@@ -100,7 +103,7 @@ function parseRawLrcWithMarkers(lrcText: string | undefined): RawLrcResult {
     }
   }
 
-  for (let i = 0; i < rawLines.length; i++) {
+  for (let i = 0; i < scanLimit && out.length < MAX_LYRICS_LINES; i++) {
     const line = rawLines[i];
     if (!line || line.length === 0) {
       continue;
@@ -352,14 +355,30 @@ function attachTranslations(lines: ParsedLyricLine[], translationLrc: string | u
   if (transLines.length === 0) {
     return;
   }
+  // Both `lines` and `transLines` are sorted ascending by `atMs`: O(N + M) two-pointer match
+  let j = 0;
+  let lastGroupStart = 0;
   for (let i = 0; i < transLines.length; i++) {
     const tLine = transLines[i];
+    while (j < lines.length && lines[j].atMs < tLine.atMs) {
+      if (j === 0 || lines[j].atMs !== lines[j - 1].atMs) {
+        lastGroupStart = j;
+      }
+      j++;
+    }
     let bestIdx = -1;
     let bestDiff = TRANSLATION_MATCH_WINDOW_MS + 1;
-    for (let j = 0; j < lines.length; j++) {
-      const diff = Math.abs(lines[j].atMs - tLine.atMs);
-      if (diff <= TRANSLATION_MATCH_WINDOW_MS && diff < bestDiff) {
-        bestDiff = diff;
+    if (j > 0) {
+      const leftDiff = Math.abs(lines[lastGroupStart].atMs - tLine.atMs);
+      if (leftDiff <= TRANSLATION_MATCH_WINDOW_MS && leftDiff < bestDiff) {
+        bestDiff = leftDiff;
+        bestIdx = lastGroupStart;
+      }
+    }
+    if (j < lines.length) {
+      const rightDiff = Math.abs(lines[j].atMs - tLine.atMs);
+      if (rightDiff <= TRANSLATION_MATCH_WINDOW_MS && rightDiff < bestDiff) {
+        bestDiff = rightDiff;
         bestIdx = j;
       }
     }
@@ -367,16 +386,6 @@ function attachTranslations(lines: ParsedLyricLine[], translationLrc: string | u
       lines[bestIdx].translation = tLine.text;
     }
   }
-}
-
-function findFirstMarkerAfter(markers: number[], afterMs: number, beforeMs: number): number {
-  for (let i = 0; i < markers.length; i++) {
-    const m = markers[i];
-    if (m > afterMs) {
-      return beforeMs > afterMs && m < beforeMs ? m : (beforeMs <= afterMs ? m : 0);
-    }
-  }
-  return 0;
 }
 
 export function parseLyrics(data: LyricsData | null | undefined, trackDurationMs: number): ParsedLyrics {
@@ -391,7 +400,8 @@ export function parseLyrics(data: LyricsData | null | undefined, trackDurationMs
   let endMarkers: number[] = [];
   const rawLines: ParsedLyricLine[] = [];
   if (data.lines && data.lines.length > 0) {
-    for (let i = 0; i < data.lines.length; i++) {
+    const limit = Math.min(data.lines.length, MAX_LYRICS_LINES);
+    for (let i = 0; i < limit; i++) {
       const built = buildLineFromStructured(data.lines[i]);
       if (built !== null) {
         rawLines.push(built);
@@ -433,21 +443,34 @@ export function parseLyrics(data: LyricsData | null | undefined, trackDurationMs
     }
   }
 
-  // Fill endMs and spread words where missing
+  // Precompute next strictly greater timestamp for each line in O(N)
+  const nextAtByIdx: number[] = new Array<number>(lines.length);
+  let nextDistinctAt = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (i + 1 < lines.length && lines[i + 1].atMs > lines[i].atMs) {
+      nextDistinctAt = lines[i + 1].atMs;
+    }
+    nextAtByIdx[i] = nextDistinctAt;
+  }
+
+  // Fill endMs and spread words where missing using O(N + M) endMarker pointer
+  let markerIdx = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line.endMs <= line.atMs) {
-      // Find next strictly greater timestamp to handle duplicate timestamps cleanly
-      let nextAt = -1;
-      for (let k = i + 1; k < lines.length; k++) {
-        if (lines[k].atMs > line.atMs) {
-          nextAt = lines[k].atMs;
-          break;
+      const nextAt = nextAtByIdx[i];
+      while (markerIdx < endMarkers.length && endMarkers[markerIdx] <= line.atMs) {
+        markerIdx++;
+      }
+      let markerEnd = 0;
+      if (markerIdx < endMarkers.length) {
+        const m = endMarkers[markerIdx];
+        if (nextAt > line.atMs) {
+          markerEnd = m < nextAt ? m : 0;
+        } else {
+          markerEnd = m;
         }
       }
-      const markerEnd = endMarkers.length > 0
-        ? findFirstMarkerAfter(endMarkers, line.atMs, nextAt > line.atMs ? nextAt : 0)
-        : 0;
       if (nextAt > line.atMs) {
         let cap = Math.min(line.atMs + DEFAULT_LINE_SPAN_MS, nextAt);
         if (markerEnd > line.atMs && markerEnd < cap) {

@@ -6,6 +6,116 @@ import { AppStore } from '../store/AppStore';
 import { CoverArt } from './CoverArt';
 
 /**
+ * Reactive comment row reading latest liked/likes state from AppStore so stable
+ * ForEach keys never tear down the row or avatar when toggling like.
+ */
+@ComponentV2
+struct CommentRow {
+  @Param @Require comment: Comment;
+  @Param fallbackIdx: number = 0;
+  @Param sourceId: string = '';
+  @Param canLike: boolean = false;
+  @Param timeText: string = '';
+  @Local store: AppStore = AppStore.instance();
+
+  private liveComment(): Comment {
+    const list = this.store.trackComments;
+    if (this.comment.id.length > 0) {
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].id === this.comment.id) {
+          return list[i];
+        }
+      }
+    } else if (this.fallbackIdx >= 0 && this.fallbackIdx < list.length) {
+      return list[this.fallbackIdx];
+    }
+    return this.comment;
+  }
+
+  build() {
+    Row({ space: 12 }) {
+      CoverArt({
+        url: this.liveComment().avatarUrl,
+        sourceId: this.sourceId,
+        artSize: 36,
+        circular: true,
+        fallbackSeed: this.liveComment().author,
+        fallbackIcon: $r('sys.symbol.person')
+      })
+
+      Column({ space: 4 }) {
+        Row({ space: 8 }) {
+          Text(this.liveComment().author)
+            .fontSize(ThemeTokens.FONT_CAPTION)
+            .fontWeight(600)
+            .fontColor('#E6FFFFFF')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+
+          if (this.timeText.length > 0) {
+            Text(this.timeText)
+              .fontSize(ThemeTokens.FONT_MICRO)
+              .fontColor('#77FFFFFF')
+          }
+        }
+        .width('100%')
+
+        Text(this.liveComment().text)
+          .fontSize(ThemeTokens.FONT_BODY)
+          .fontColor('#F2FFFFFF')
+          .lineHeight(20)
+          .width('100%')
+
+        Row({ space: 6 }) {
+          Blank()
+          if (this.canLike) {
+            Row({ space: 4 }) {
+              SymbolGlyph(this.liveComment().liked ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
+                .fontSize(13)
+                .fontColor([this.liveComment().liked ? ThemeTokens.ACCENT_DARK : '#AAFFFFFF'])
+              Text(`${this.liveComment().likes}`)
+                .fontSize(ThemeTokens.FONT_MICRO)
+                .fontWeight(this.liveComment().liked ? 600 : FontWeight.Normal)
+                .fontColor(this.liveComment().liked ? ThemeTokens.ACCENT_DARK : '#AAFFFFFF')
+            }
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .borderRadius(ThemeTokens.RADIUS_PILL)
+            .backgroundColor(this.liveComment().liked ? '#28FF4D6A' : '#18FFFFFF')
+            .border({ width: 0.7, color: this.liveComment().liked ? '#58FF4D6A' : '#26FFFFFF' })
+            .animation({
+              duration: this.store.settings.reduceMotion ? 0 : MotionTokens.DURATION_FAST,
+              curve: MotionTokens.snappyCurve(this.store.settings.reduceMotion)
+            })
+            .onClick(() => {
+              this.store.likeComment(this.liveComment());
+            })
+          } else if (this.liveComment().likes > 0) {
+            Row({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.heart_fill'))
+                .fontSize(12)
+                .fontColor(['#88FFFFFF'])
+              Text(`${this.liveComment().likes}`)
+                .fontSize(ThemeTokens.FONT_MICRO)
+                .fontColor('#88FFFFFF')
+            }
+          }
+        }
+        .width('100%')
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
+    .padding(13)
+    .borderRadius(ThemeTokens.RADIUS_MD)
+    .backgroundColor('#18FFFFFF')
+    .border({ width: 0.7, color: '#26FFFFFF' })
+  }
+}
+
+/**
  * Paginated track comments view with Liquid-Glass dark-overlay styling,
  * Molly Crimson-Rose accents, loading/empty/retry states, like toggle, load more,
  * and native composer bar.
@@ -222,89 +332,17 @@ export struct CommentsView {
         .alignItems(HorizontalAlign.Center)
       } else {
         List({ space: 10 }) {
-          ForEach(this.store.trackComments, (c: Comment, _idx: number) => {
+          ForEach(this.store.trackComments, (c: Comment, idx: number) => {
             ListItem() {
-              Row({ space: 12 }) {
-                CoverArt({
-                  url: c.avatarUrl,
-                  sourceId: this.store.currentTrack?.source ?? '',
-                  artSize: 36,
-                  circular: true,
-                  fallbackSeed: c.author,
-                  fallbackIcon: $r('sys.symbol.person')
-                })
-
-                Column({ space: 4 }) {
-                  Row({ space: 8 }) {
-                    Text(c.author)
-                      .fontSize(ThemeTokens.FONT_CAPTION)
-                      .fontWeight(600)
-                      .fontColor('#E6FFFFFF')
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .layoutWeight(1)
-
-                    if (c.time > 0) {
-                      Text(this.formatRelativeTime(c.time))
-                        .fontSize(ThemeTokens.FONT_MICRO)
-                        .fontColor('#77FFFFFF')
-                    }
-                  }
-                  .width('100%')
-
-                  Text(c.text)
-                    .fontSize(ThemeTokens.FONT_BODY)
-                    .fontColor('#F2FFFFFF')
-                    .lineHeight(20)
-                    .width('100%')
-
-                  Row({ space: 6 }) {
-                    Blank()
-                    if (this.trackCaps().likeComment) {
-                      Row({ space: 4 }) {
-                        SymbolGlyph(c.liked ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
-                          .fontSize(13)
-                          .fontColor([c.liked ? ThemeTokens.ACCENT_DARK : '#AAFFFFFF'])
-                        Text(`${c.likes}`)
-                          .fontSize(ThemeTokens.FONT_MICRO)
-                          .fontWeight(c.liked ? 600 : FontWeight.Normal)
-                          .fontColor(c.liked ? ThemeTokens.ACCENT_DARK : '#AAFFFFFF')
-                      }
-                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                      .borderRadius(ThemeTokens.RADIUS_PILL)
-                      .backgroundColor(c.liked ? '#28FF4D6A' : '#18FFFFFF')
-                      .border({ width: 0.7, color: c.liked ? '#58FF4D6A' : '#26FFFFFF' })
-                      .animation({
-                        duration: this.store.settings.reduceMotion ? 0 : MotionTokens.DURATION_FAST,
-                        curve: MotionTokens.snappyCurve(this.store.settings.reduceMotion)
-                      })
-                      .onClick(() => {
-                        this.store.likeComment(c);
-                      })
-                    } else if (c.likes > 0) {
-                      Row({ space: 4 }) {
-                        SymbolGlyph($r('sys.symbol.heart_fill'))
-                          .fontSize(12)
-                          .fontColor(['#88FFFFFF'])
-                        Text(`${c.likes}`)
-                          .fontSize(ThemeTokens.FONT_MICRO)
-                          .fontColor('#88FFFFFF')
-                      }
-                    }
-                  }
-                  .width('100%')
-                }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start)
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Top)
-              .padding(13)
-              .borderRadius(ThemeTokens.RADIUS_MD)
-              .backgroundColor('#18FFFFFF')
-              .border({ width: 0.7, color: '#26FFFFFF' })
+              CommentRow({
+                comment: c,
+                fallbackIdx: idx,
+                sourceId: this.store.currentTrack?.source ?? '',
+                canLike: this.trackCaps().likeComment,
+                timeText: c.time > 0 ? this.formatRelativeTime(c.time) : ''
+              })
             }
-          }, (c: Comment, idx: number) => `cmt_${c.id}_${idx}_${c.liked ? 1 : 0}_${c.likes}`)
+          }, (c: Comment, idx: number) => (c.id && c.id.length > 0 ? `cmt_${c.id}` : `cmt_idx_${idx}`))
 
           if (this.store.trackCommentsMore) {
             ListItem() {

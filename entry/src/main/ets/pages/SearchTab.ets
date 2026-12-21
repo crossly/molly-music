@@ -533,9 +533,8 @@ export struct SearchTab {
                       .padding({ left: 14, right: 14, top: 7, bottom: 7 })
                       .margin({ right: 8, bottom: 8 })
                       .borderRadius(ThemeTokens.RADIUS_PILL)
-                      .backgroundColor(Color.Transparent)
-                      .backgroundEffect(ThemeTokens.glassPill(this.store.isDark))
-                      .border({ width: 0.85, color: ThemeTokens.glassBorderColor(this.store.isDark) })
+                      .backgroundColor(ThemeTokens.surfacePillBg(this.store.isDark))
+                      .border({ width: 0.8, color: ThemeTokens.rimBorderColor(this.store.isDark) })
                       .shadow({
                         radius: 10,
                         color: ThemeTokens.glassShadowColor(this.store.isDark),

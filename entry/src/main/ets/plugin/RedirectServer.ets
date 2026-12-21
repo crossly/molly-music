@@ -10,6 +10,11 @@ import { stringToUtf8Bytes, utf8BytesToString } from './CryptoUtil';
 
 const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_PAGE_TEXT = "You're signed in. You can close this page.";
+const MAX_OPEN_CLIENTS = 16;
+
+export interface RedirectCancelHandle {
+  cancel: () => void;
+}
 
 interface ParsedRequestTarget {
   path: string;
@@ -94,7 +99,10 @@ function buildHttpResponse(statusLine: string, bodyText: string): string {
   );
 }
 
-export async function waitForLocalRedirect(opts: RedirectOptions): Promise<Record<string, string>> {
+export async function waitForLocalRedirect(
+  opts: RedirectOptions,
+  cancelHandle?: RedirectCancelHandle
+): Promise<Record<string, string>> {
   const port = Math.floor(opts.port);
   if (!Number.isFinite(port) || port <= 0 || port > 65535) {
     throw new Error(`Invalid redirect port: ${opts.port}`);
@@ -103,6 +111,13 @@ export async function waitForLocalRedirect(opts: RedirectOptions): Promise<Recor
   const timeoutMs = opts.timeout !== undefined && opts.timeout > 0 ? opts.timeout : DEFAULT_TIMEOUT_MS;
   const pageText = opts.page && opts.page.length > 0 ? opts.page : DEFAULT_PAGE_TEXT;
 
+  let cancelled = false;
+  if (cancelHandle !== undefined) {
+    cancelHandle.cancel = (): void => {
+      cancelled = true;
+    };
+  }
+
   const server: socket.TCPSocketServer = socket.constructTCPSocketServerInstance();
   const listenAddr: socket.NetAddress = {
     address: '127.0.0.1',
@@ -110,7 +125,25 @@ export async function waitForLocalRedirect(opts: RedirectOptions): Promise<Recor
     family: 1
   };
 
-  await server.listen(listenAddr);
+  try {
+    await server.listen(listenAddr);
+  } catch (listenErr) {
+    try {
+      server.close().catch(() => {});
+    } catch (_) {
+      // ignore
+    }
+    throw listenErr instanceof Error ? listenErr : new Error(String(listenErr));
+  }
+
+  if (cancelled) {
+    try {
+      server.close().catch(() => {});
+    } catch (_) {
+      // ignore
+    }
+    throw new Error('Redirect wait cancelled');
+  }
 
   return new Promise<Record<string, string>>((resolve, reject) => {
     let settled = false;
@@ -151,6 +184,11 @@ export async function waitForLocalRedirect(opts: RedirectOptions): Promise<Recor
       } catch (_) {
         // ignore
       }
+      try {
+        server.off('error');
+      } catch (_) {
+        // ignore
+      }
       const remaining: socket.TCPSocketConnection[] = [];
       openClients.forEach((c: socket.TCPSocketConnection) => {
         remaining.push(c);
@@ -184,12 +222,28 @@ export async function waitForLocalRedirect(opts: RedirectOptions): Promise<Recor
       reject(err);
     };
 
+    if (cancelHandle !== undefined) {
+      cancelHandle.cancel = (): void => {
+        cancelled = true;
+        finishReject(new Error('Redirect wait cancelled'));
+      };
+    }
+
     timerId = setTimeout(() => {
       finishReject(new Error('Timed out waiting for sign-in redirect'));
     }, timeoutMs);
 
+    try {
+      server.on('error', (err: Error) => {
+        const msg = err && err.message && err.message.length > 0 ? err.message : 'Redirect server socket error';
+        finishReject(new Error(msg));
+      });
+    } catch (_) {
+      // ignore if unsupported on older runtime
+    }
+
     server.on('connect', (client: socket.TCPSocketConnection) => {
-      if (settled) {
+      if (settled || openClients.size >= MAX_OPEN_CLIENTS) {
         closeClient(client);
         return;
       }
@@ -217,7 +271,7 @@ export async function waitForLocalRedirect(opts: RedirectOptions): Promise<Recor
           const badReq: socket.TCPSendOptions = {
             data: buildHttpResponse('400 Bad Request', 'Bad Request')
           };
-          client.send(badReq).finally(() => {
+          client.send(badReq).catch(() => {}).finally(() => {
             closeClient(client);
           });
           return;
@@ -227,7 +281,7 @@ export async function waitForLocalRedirect(opts: RedirectOptions): Promise<Recor
           const notFound: socket.TCPSendOptions = {
             data: buildHttpResponse('404 Not Found', 'Not Found')
           };
-          client.send(notFound).finally(() => {
+          client.send(notFound).catch(() => {}).finally(() => {
             closeClient(client);
           });
           return;
@@ -236,7 +290,7 @@ export async function waitForLocalRedirect(opts: RedirectOptions): Promise<Recor
         const okResp: socket.TCPSendOptions = {
           data: buildHttpResponse('200 OK', pageText)
         };
-        client.send(okResp).finally(() => {
+        client.send(okResp).catch(() => {}).finally(() => {
           closeClient(client);
           finishResolve(parsed.query);
         });

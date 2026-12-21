@@ -11,6 +11,107 @@ import { AppStore } from '../store/AppStore';
 import { CoverArt } from './CoverArt';
 import { PlayingBarsIndicator } from './TrackRow';
 
+interface QueueRowEntry {
+  orderIdx: number;
+  qIdx: number;
+  track: Track;
+}
+
+@ComponentV2
+struct QueueTrackRow {
+  @Param @Require track: Track;
+  @Param orderIdx: number = 0;
+  @Param isCurrent: boolean = false;
+  @Param isPast: boolean = false;
+  @Param isPlaying: boolean = false;
+  @Param reduceMotion: boolean = false;
+  @Event onSelect: () => void = () => {};
+  @Event onRemove: () => void = () => {};
+
+  build() {
+    Row({ space: 10 }) {
+      // Left track-selection zone (strictly isolated from remove button)
+      Row({ space: 10 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          CoverArt({
+            url: this.track.album?.imageUrl,
+            artSize: 44,
+            radius: ThemeTokens.RADIUS_XS,
+            fallbackSeed: this.track.id
+          })
+          if (this.isCurrent) {
+            Stack({ alignContent: Alignment.Center }) {
+              PlayingBarsIndicator({ active: this.isPlaying, tint: ThemeTokens.ACCENT_DARK })
+            }
+            .width(44)
+            .height(44)
+            .borderRadius(ThemeTokens.RADIUS_XS)
+            .backgroundColor('#800A090C')
+          }
+        }
+
+        Column({ space: 2 }) {
+          Text(this.track.name)
+            .fontSize(ThemeTokens.FONT_BODY)
+            .fontWeight(this.isCurrent ? 600 : FontWeight.Medium)
+            .fontColor(this.isCurrent ? ThemeTokens.ACCENT_DARK : '#FFFFFF')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+
+          Text(artistsDisplay(this.track.artists) || this.track.album?.name || '')
+            .fontSize(ThemeTokens.FONT_CAPTION)
+            .fontColor('#99FFFFFF')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        if (this.track.duration > 0) {
+          Text(formatDurationMs(this.track.duration))
+            .fontSize(ThemeTokens.FONT_MICRO)
+            .fontColor('#80FFFFFF')
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.onSelect();
+      })
+
+      // Visually distinct, isolated remove-from-queue pill
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.xmark'))
+          .fontSize(12)
+          .fontColor(['#CCFFFFFF'])
+      }
+      .width(32)
+      .height(32)
+      .backgroundColor('#1EFFFFFF')
+      .border({ width: 0.7, color: '#2EFFFFFF' })
+      .onClick(() => {
+        this.onRemove();
+      })
+    }
+    .width('100%')
+    .padding({ left: 9, right: 8, top: 8, bottom: 8 })
+    .alignItems(VerticalAlign.Center)
+    .borderRadius(ThemeTokens.RADIUS_MD)
+    .backgroundColor(this.isCurrent ? '#28FF4D6A' : '#12FFFFFF')
+    .border({
+      width: 0.8,
+      color: this.isCurrent ? '#66FF4D6A' : '#1CFFFFFF'
+    })
+    .opacity(this.isPast ? 0.55 : 1)
+    .animation({
+      duration: this.reduceMotion ? 0 : MotionTokens.DURATION_FAST,
+      curve: MotionTokens.snappyCurve(this.reduceMotion)
+    })
+  }
+}
+
 /**
  * Interactive Up Next queue list inside Now Playing with Liquid-Glass controls,
  * isolated jump/remove tap targets, two-tap clear confirmation, and Molly Crimson-Rose accents.
@@ -22,11 +123,13 @@ export struct QueueSheet {
 
   private listScroller: Scroller = new Scroller();
   private confirmClearTimer: number = -1;
+  private initScrollTimer: number = -1;
 
   aboutToAppear(): void {
     const activeIdx = this.store.queueAt;
     if (activeIdx > 1 && activeIdx < this.store.queueOrder.length) {
-      setTimeout(() => {
+      this.initScrollTimer = setTimeout(() => {
+        this.initScrollTimer = -1;
         try {
           this.listScroller.scrollToIndex(Math.max(0, activeIdx - 1), false, ScrollAlign.START);
         } catch (_e) {
@@ -37,6 +140,10 @@ export struct QueueSheet {
   }
 
   aboutToDisappear(): void {
+    if (this.initScrollTimer !== -1) {
+      clearTimeout(this.initScrollTimer);
+      this.initScrollTimer = -1;
+    }
     this.resetClearConfirm();
   }
 
@@ -64,15 +171,21 @@ export struct QueueSheet {
     this.store.clearUpcoming();
   }
 
-  private trackAtOrder(orderIdx: number): Track | null {
-    if (orderIdx < 0 || orderIdx >= this.store.queueOrder.length) {
-      return null;
+  private queueEntries(): QueueRowEntry[] {
+    const entries: QueueRowEntry[] = [];
+    const order = this.store.queueOrder;
+    const queue = this.store.queue;
+    for (let i = 0; i < order.length; i++) {
+      const qIdx = order[i];
+      if (qIdx >= 0 && qIdx < queue.length) {
+        entries.push({
+          orderIdx: i,
+          qIdx: qIdx,
+          track: queue[qIdx]
+        });
+      }
     }
-    const qIdx = this.store.queueOrder[orderIdx];
-    if (qIdx < 0 || qIdx >= this.store.queue.length) {
-      return null;
-    }
-    return this.store.queue[qIdx];
+    return entries;
   }
 
   private repeatIcon(): Resource {
@@ -202,97 +315,26 @@ export struct QueueSheet {
         .alignItems(HorizontalAlign.Center)
       } else {
         List({ space: ThemeTokens.SPACE_SM, scroller: this.listScroller }) {
-          ForEach(this.store.queueOrder, (_qIdx: number, orderIdx: number) => {
-            if (this.trackAtOrder(orderIdx) !== null) {
-              ListItem() {
-                Row({ space: 10 }) {
-                  // Left track-selection zone (strictly isolated from remove button)
-                  Row({ space: 10 }) {
-                    Stack({ alignContent: Alignment.Center }) {
-                      CoverArt({
-                        url: this.trackAtOrder(orderIdx)!.album?.imageUrl,
-                        artSize: 44,
-                        radius: ThemeTokens.RADIUS_XS,
-                        fallbackSeed: this.trackAtOrder(orderIdx)!.id
-                      })
-                      if (orderIdx === this.store.queueAt) {
-                        Stack({ alignContent: Alignment.Center }) {
-                          PlayingBarsIndicator({ active: this.store.isPlaying, tint: ThemeTokens.ACCENT_DARK })
-                        }
-                        .width(44)
-                        .height(44)
-                        .borderRadius(ThemeTokens.RADIUS_XS)
-                        .backgroundColor('#800A090C')
-                      }
-                    }
-
-                    Column({ space: 2 }) {
-                      Text(this.trackAtOrder(orderIdx)!.name)
-                        .fontSize(ThemeTokens.FONT_BODY)
-                        .fontWeight(orderIdx === this.store.queueAt ? 600 : FontWeight.Medium)
-                        .fontColor(orderIdx === this.store.queueAt ? ThemeTokens.ACCENT_DARK : '#FFFFFF')
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .width('100%')
-
-                      Text(artistsDisplay(this.trackAtOrder(orderIdx)!.artists) || this.trackAtOrder(orderIdx)!.album?.name || '')
-                        .fontSize(ThemeTokens.FONT_CAPTION)
-                        .fontColor('#99FFFFFF')
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .width('100%')
-                    }
-                    .layoutWeight(1)
-                    .alignItems(HorizontalAlign.Start)
-
-                    if (this.trackAtOrder(orderIdx)!.duration > 0) {
-                      Text(formatDurationMs(this.trackAtOrder(orderIdx)!.duration))
-                        .fontSize(ThemeTokens.FONT_MICRO)
-                        .fontColor('#80FFFFFF')
-                    }
-                  }
-                  .layoutWeight(1)
-                  .alignItems(VerticalAlign.Center)
-                  .onClick(() => {
-                    this.resetClearConfirm();
-                    this.store.jumpToQueue(orderIdx);
-                  })
-
-                  // Visually distinct, isolated remove-from-queue pill
-                  Button({ type: ButtonType.Circle }) {
-                    SymbolGlyph($r('sys.symbol.xmark'))
-                      .fontSize(12)
-                      .fontColor(['#CCFFFFFF'])
-                  }
-                  .width(32)
-                  .height(32)
-                  .backgroundColor('#1EFFFFFF')
-                  .border({ width: 0.7, color: '#2EFFFFFF' })
-                  .onClick(() => {
-                    this.resetClearConfirm();
-                    this.store.removeFromQueue(orderIdx);
-                  })
+          ForEach(this.queueEntries(), (entry: QueueRowEntry) => {
+            ListItem() {
+              QueueTrackRow({
+                track: entry.track,
+                orderIdx: entry.orderIdx,
+                isCurrent: entry.orderIdx === this.store.queueAt,
+                isPast: entry.orderIdx < this.store.queueAt,
+                isPlaying: this.store.isPlaying,
+                reduceMotion: this.store.settings.reduceMotion,
+                onSelect: () => {
+                  this.resetClearConfirm();
+                  this.store.jumpToQueue(entry.orderIdx);
+                },
+                onRemove: () => {
+                  this.resetClearConfirm();
+                  this.store.removeFromQueue(entry.orderIdx);
                 }
-                .width('100%')
-                .padding({ left: 9, right: 8, top: 8, bottom: 8 })
-                .alignItems(VerticalAlign.Center)
-                .borderRadius(ThemeTokens.RADIUS_MD)
-                .backgroundColor(orderIdx === this.store.queueAt ? '#28FF4D6A' : '#12FFFFFF')
-                .border({
-                  width: 0.8,
-                  color: orderIdx === this.store.queueAt ? '#66FF4D6A' : '#1CFFFFFF'
-                })
-                .opacity(orderIdx < this.store.queueAt ? 0.55 : 1)
-                .animation({
-                  duration: this.store.settings.reduceMotion ? 0 : MotionTokens.DURATION_FAST,
-                  curve: MotionTokens.snappyCurve(this.store.settings.reduceMotion)
-                })
-              }
+              })
             }
-          }, (qIdx: number, orderIdx: number) => {
-            const t = this.trackAtOrder(orderIdx);
-            return `q_${orderIdx}_${qIdx}_${t ? t.id : ''}`;
-          })
+          }, (entry: QueueRowEntry) => `q_${entry.orderIdx}_${entry.qIdx}_${entry.track.id}`)
         }
         .layoutWeight(1)
         .width('100%')

@@ -305,8 +305,8 @@ export class I18n {
     }
     try {
       const sysLang = i18n.System.getSystemLanguage();
-      if (sysLang && sysLang.toLowerCase().startsWith('zh')) {
-        return 'zh-CN';
+      if (sysLang && sysLang.trim().length > 0) {
+        return sysLang.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
       }
     } catch (_) {
       // Fallback to zh-CN

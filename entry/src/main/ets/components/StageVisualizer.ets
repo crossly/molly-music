@@ -4,6 +4,7 @@ import { ThemeTokens } from '../common/ThemeTokens';
 import { MotionTokens } from '../common/MotionTokens';
 import { I18n } from '../common/I18n';
 import { findActiveLineIndex } from '../player/LyricsParser';
+import { AppLifecycleState } from '../common/AppLifecycleState';
 import { AppStore } from '../store/AppStore';
 
 interface StagePalette {
@@ -155,6 +156,32 @@ const MAX_RIPPLES: number = 8;
 const SILK_SAMPLE_COUNT: number = 34;
 const IDLE_SILENCE_THRESHOLD: number = 0.004;
 const IDLE_SETTLE_MIN_SEC: number = 0.8;
+const CANVAS_FRAME_MIN_MS: number = 15;
+
+// Hoisted readonly config tables (zero per-frame allocations)
+// [baseX, baseY, ampX, ampY, freqX, freqY, phase, radiusRatio, colorSlot, alphaScale]
+const FLOW_ORB_CONFIGS: ReadonlyArray<ReadonlyArray<number>> = [
+  [0.34, 0.36, 0.16, 0.11, 0.43, 0.31, 0.0, 0.56, 0, 0.38],
+  [0.68, 0.54, 0.15, 0.12, 0.37, 0.49, 1.8, 0.52, 1, 0.34],
+  [0.52, 0.28, 0.18, 0.09, 0.51, 0.39, 3.4, 0.44, 2, 0.26],
+  [0.44, 0.68, 0.14, 0.10, 0.29, 0.45, 5.1, 0.48, 0, 0.28]
+];
+
+// [baseX, baseY, driftAmp, speed, rxRatio, ryRatio, colorSlot, alpha]
+const TILT_MIST_CONFIGS: ReadonlyArray<ReadonlyArray<number>> = [
+  [0.26, 0.94, 0.14, 0.34, 0.52, 0.20, 1, 0.26],
+  [0.74, 0.96, 0.16, -0.28, 0.56, 0.22, 0, 0.24],
+  [0.50, 1.02, 0.10, 0.22, 0.68, 0.24, 2, 0.18]
+];
+
+// [originXRatio, baseAngleDeg, sweepDeg, speed, spreadRatio, colorSlot]
+const TILT_BEAM_CONFIGS: ReadonlyArray<ReadonlyArray<number>> = [
+  [0.08, 22, 13, 0.52, 0.22, 0],
+  [0.28, 10, 15, 0.64, 0.19, 2],
+  [0.50, -1, 16, 0.44, 0.20, 3],
+  [0.72, -11, 14, 0.58, 0.19, 1],
+  [0.92, -23, 12, 0.48, 0.22, 0]
+];
 
 /**
  * Reactive @ComponentV2 active lyric renderer for Flow / Steps / Tilt stages.
@@ -246,6 +273,7 @@ export struct StageVisualizer {
   @Param fullBleed: boolean = false;
 
   @Local store: AppStore = AppStore.instance();
+  @Local lifecycle: AppLifecycleState = AppLifecycleState.connect();
   @Local smoothPosMs: number = 0;
   @Local displayActiveIdx: number = -1;
   @Local paletteIndex: number = 0;
@@ -262,6 +290,7 @@ export struct StageVisualizer {
   private animPhase: number = 0;
   private lastFrameNs: number = 0;
   private internalSmoothPosMs: number = 0;
+  private lastDrawMs: number = 0;
   private lastLyricUiPushMs: number = 0;
   private lastLyricIdx: number = -1;
   private lastWordIdx: number = -1;
@@ -293,6 +322,15 @@ export struct StageVisualizer {
   private readonly silkLowerY: Float64Array = new Float64Array(SILK_SAMPLE_COUNT + 1);
   private readonly silkHalfThick: Float64Array = new Float64Array(SILK_SAMPLE_COUNT + 1);
 
+  // Cached static gradients keyed by (width, height, primaryHex, secondaryHex, style, playing, compact)
+  private cachedGradKey: string = '';
+  private cachedStepsBarGrad: CanvasGradient | null = null;
+  private cachedStepsReflectGrad: CanvasGradient | null = null;
+  private cachedStepsLaserGrad: CanvasGradient | null = null;
+  private cachedStepsFloorLineGrads: Array<CanvasGradient> = [];
+  private cachedStepsTrussGrads: Array<CanvasGradient> = [];
+  private cachedTiltMistGrads: Array<CanvasGradient> = [];
+
   private frameCallback: (info: displaySync.IntervalInfo) => void = (info: displaySync.IntervalInfo) => {
     this.onVsyncFrame(info);
   };
@@ -316,6 +354,95 @@ export struct StageVisualizer {
 
   aboutToDisappear(): void {
     this.stopVsyncLoop();
+    this.clearGradientCache();
+  }
+
+  private clearGradientCache(): void {
+    this.cachedGradKey = '';
+    this.cachedStepsBarGrad = null;
+    this.cachedStepsReflectGrad = null;
+    this.cachedStepsLaserGrad = null;
+    this.cachedStepsFloorLineGrads = [];
+    this.cachedStepsTrussGrads = [];
+    this.cachedTiltMistGrads = [];
+  }
+
+  private ensureGradientCache(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    pal: StagePalette,
+    style: StageStyle,
+    playingAlpha: number
+  ): void {
+    const key = `${Math.round(w)}|${Math.round(h)}|${pal.primaryHex}|${pal.secondaryHex}|${style}|${this.store.isPlaying ? 1 : 0}|${this.compactMode ? 1 : 0}`;
+    if (key === this.cachedGradKey) {
+      return;
+    }
+    this.cachedGradKey = key;
+    this.cachedStepsFloorLineGrads = [];
+    this.cachedStepsTrussGrads = [];
+    this.cachedTiltMistGrads = [];
+
+    if (style === 'steps') {
+      const horizonY = h * (this.compactMode ? 0.74 : 0.73);
+      const vanishX = w * 0.5;
+      const ceilingBottomY = h * 0.20;
+      const maxBarH = this.compactMode ? Math.min(72, h * 0.23) : Math.min(114, h * 0.24);
+      const baseY = horizonY;
+
+      for (let i = -5; i <= 5; i++) {
+        const topX = vanishX + i * (w * 0.16);
+        const botX = vanishX + i * (w * 0.065);
+        const trussGrad = ctx.createLinearGradient(topX, 0, botX, ceilingBottomY);
+        trussGrad.addColorStop(0.0, `rgba(${pal.secondaryRgb}, ${(0.16 * playingAlpha).toFixed(3)})`);
+        trussGrad.addColorStop(1.0, `rgba(${pal.secondaryRgb}, 0)`);
+        this.cachedStepsTrussGrads.push(trussGrad);
+      }
+
+      for (let i = -7; i <= 7; i++) {
+        const topX = vanishX + i * (w * 0.048);
+        const botX = vanishX + i * (w * 0.175);
+        const fade = 1.0 - Math.min(1.0, Math.abs(i) / 8.5);
+        const lineGrad = ctx.createLinearGradient(topX, horizonY, botX, h);
+        lineGrad.addColorStop(0.0, `rgba(${pal.primaryRgb}, ${(0.24 * fade * playingAlpha).toFixed(3)})`);
+        lineGrad.addColorStop(0.65, `rgba(${pal.secondaryRgb}, ${(0.15 * fade * playingAlpha).toFixed(3)})`);
+        lineGrad.addColorStop(1.0, `rgba(${pal.secondaryRgb}, 0.02)`);
+        this.cachedStepsFloorLineGrads.push(lineGrad);
+      }
+
+      const barGrad = ctx.createLinearGradient(0, baseY - maxBarH, 0, baseY);
+      barGrad.addColorStop(0.0, pal.highlightHex);
+      barGrad.addColorStop(0.28, pal.accentHex);
+      barGrad.addColorStop(0.66, pal.primaryHex);
+      barGrad.addColorStop(1.0, pal.secondaryHex);
+      this.cachedStepsBarGrad = barGrad;
+
+      const reflectGrad = ctx.createLinearGradient(0, baseY, 0, baseY + maxBarH * 0.44);
+      reflectGrad.addColorStop(0.0, `rgba(${pal.primaryRgb}, ${(0.30 * playingAlpha).toFixed(3)})`);
+      reflectGrad.addColorStop(0.6, `rgba(${pal.secondaryRgb}, ${(0.11 * playingAlpha).toFixed(3)})`);
+      reflectGrad.addColorStop(1.0, `rgba(${pal.secondaryRgb}, 0)`);
+      this.cachedStepsReflectGrad = reflectGrad;
+
+      const laserGrad = ctx.createLinearGradient(0, baseY, w, baseY);
+      laserGrad.addColorStop(0.0, `rgba(${pal.secondaryRgb}, 0)`);
+      laserGrad.addColorStop(0.18, `rgba(${pal.primaryRgb}, ${(0.62 * playingAlpha).toFixed(3)})`);
+      laserGrad.addColorStop(0.50, `rgba(${pal.highlightRgb}, ${(0.92 * playingAlpha).toFixed(3)})`);
+      laserGrad.addColorStop(0.82, `rgba(${pal.primaryRgb}, ${(0.62 * playingAlpha).toFixed(3)})`);
+      laserGrad.addColorStop(1.0, `rgba(${pal.secondaryRgb}, 0)`);
+      this.cachedStepsLaserGrad = laserGrad;
+    } else if (style === 'tilt') {
+      for (let i = 0; i < TILT_MIST_CONFIGS.length; i++) {
+        const mc = TILT_MIST_CONFIGS[i];
+        const rgb = this.paletteRgbBySlot(pal, mc[6]);
+        const ma = mc[7] * playingAlpha;
+        const mg = ctx.createRadialGradient(0, 0, 2, 0, 0, 100);
+        mg.addColorStop(0.0, `rgba(${rgb}, ${ma.toFixed(3)})`);
+        mg.addColorStop(0.55, `rgba(${rgb}, ${(ma * 0.42).toFixed(3)})`);
+        mg.addColorStop(1.0, `rgba(${rgb}, 0)`);
+        this.cachedTiltMistGrads.push(mg);
+      }
+    }
   }
 
   private currentTrackKey(): string {
@@ -401,7 +528,7 @@ export struct StageVisualizer {
 
   private wakeVsyncLoop(): void {
     this.pausedSettleSec = 0;
-    if (!this.store.settings.reduceMotion && this.frameSync === null) {
+    if (!this.store.settings.reduceMotion && !this.lifecycle.inBackground && this.frameSync === null) {
       this.startVsyncLoop();
     }
   }
@@ -462,11 +589,15 @@ export struct StageVisualizer {
     }
   }
 
-  @Monitor('store.settings', 'store.isPlaying')
+  @Monitor('store.settings', 'store.isPlaying', 'lifecycle.inBackground')
   onStageSettingsChanged(): void {
     const curStyle = this.stageStyle();
     const styleChanged = curStyle !== this.lastStageStyle;
     this.lastStageStyle = curStyle;
+    if (this.lifecycle.inBackground) {
+      this.stopVsyncLoop();
+      return;
+    }
     if (this.store.settings.reduceMotion) {
       this.stopVsyncLoop();
       this.internalSmoothPosMs = this.store.positionMs;
@@ -577,13 +708,13 @@ export struct StageVisualizer {
   }
 
   private startVsyncLoop(): void {
-    if (this.store.settings.reduceMotion) {
+    if (this.store.settings.reduceMotion || this.lifecycle.inBackground) {
       return;
     }
     this.stopVsyncLoop();
     try {
       const ds = displaySync.create();
-      ds.setExpectedFrameRateRange({ min: 60, max: 120, expected: 120 });
+      ds.setExpectedFrameRateRange({ min: 30, max: 60, expected: 60 });
       ds.on('frame', this.frameCallback);
       ds.start();
       this.frameSync = ds;
@@ -606,6 +737,10 @@ export struct StageVisualizer {
   }
 
   private onVsyncFrame(info: displaySync.IntervalInfo): void {
+    if (this.lifecycle.inBackground) {
+      this.stopVsyncLoop();
+      return;
+    }
     let dt = 0.016;
     if (this.lastFrameNs > 0 && info.timestamp > this.lastFrameNs) {
       dt = Math.min(0.05, (info.timestamp - this.lastFrameNs) / 1e9);
@@ -756,13 +891,17 @@ export struct StageVisualizer {
         this.internalVuEnergy = 0;
         this.vuEnergy = 0;
         this.laserScanProgress = 1.0;
+        this.lastDrawMs = now;
         this.renderFrame();
         this.stopVsyncLoop();
         return;
       }
     }
 
-    this.renderFrame();
+    if (now - this.lastDrawMs >= CANVAS_FRAME_MIN_MS) {
+      this.lastDrawMs = now;
+      this.renderFrame();
+    }
   }
 
   private stepBokehParticles(dt: number, playing: boolean): void {
@@ -850,7 +989,7 @@ export struct StageVisualizer {
   }
 
   private renderFrame(): void {
-    if (!this.canvasReady || this.stageWidth <= 0 || this.stageHeight <= 0) {
+    if (this.lifecycle.inBackground || !this.canvasReady || this.stageWidth <= 0 || this.stageHeight <= 0) {
       return;
     }
     const ctx = this.canvasCtx;
@@ -860,6 +999,10 @@ export struct StageVisualizer {
 
     const pal = this.activePalette();
     const style = this.stageStyle();
+    const playingAlpha = style === 'tilt'
+      ? (this.store.isPlaying ? 1.0 : 0.52)
+      : (this.store.isPlaying ? 1.0 : 0.56);
+    this.ensureGradientCache(ctx, w, h, pal, style, playingAlpha);
     if (style === 'flow') {
       this.drawFlowLiquidNebula(ctx, w, h, pal);
     } else if (style === 'steps') {
@@ -879,15 +1022,8 @@ export struct StageVisualizer {
     const bassBreath = 1.0 + this.subBass * 0.24 + this.beatBoost * 0.14;
 
     // Layer 1: 4 Fluid Organic Mesh Orbs moving along smooth Lissajous orbits
-    const orbConfigs: number[][] = [
-      // [baseX, baseY, ampX, ampY, freqX, freqY, phase, radiusRatio, colorSlot, alphaScale]
-      [0.34, 0.36, 0.16, 0.11, 0.43, 0.31, 0.0, 0.56, 0, 0.38],
-      [0.68, 0.54, 0.15, 0.12, 0.37, 0.49, 1.8, 0.52, 1, 0.34],
-      [0.52, 0.28, 0.18, 0.09, 0.51, 0.39, 3.4, 0.44, 2, 0.26],
-      [0.44, 0.68, 0.14, 0.10, 0.29, 0.45, 5.1, 0.48, 0, 0.28]
-    ];
-    for (let i = 0; i < orbConfigs.length; i++) {
-      const cfg = orbConfigs[i];
+    for (let i = 0; i < FLOW_ORB_CONFIGS.length; i++) {
+      const cfg = FLOW_ORB_CONFIGS[i];
       const ox = w * (cfg[0] + Math.sin(t * cfg[4] + cfg[6]) * cfg[2]);
       const oy = h * (cfg[1] + Math.cos(t * cfg[5] + cfg[6] * 1.3) * cfg[3]);
       const r = minDim * cfg[7] * bassBreath * (0.94 + 0.08 * Math.sin(t * 0.9 + i * 1.7));
@@ -1091,10 +1227,7 @@ export struct StageVisualizer {
     for (let i = -5; i <= 5; i++) {
       const topX = vanishX + i * (w * 0.16);
       const botX = vanishX + i * (w * 0.065);
-      const trussGrad = ctx.createLinearGradient(topX, 0, botX, ceilingBottomY);
-      trussGrad.addColorStop(0.0, `rgba(${pal.secondaryRgb}, ${(0.16 * playingAlpha).toFixed(3)})`);
-      trussGrad.addColorStop(1.0, `rgba(${pal.secondaryRgb}, 0)`);
-      ctx.strokeStyle = trussGrad;
+      ctx.strokeStyle = this.cachedStepsTrussGrads[i + 5];
       ctx.beginPath();
       ctx.moveTo(topX, 0);
       ctx.lineTo(botX, ceilingBottomY);
@@ -1118,12 +1251,7 @@ export struct StageVisualizer {
     for (let i = -7; i <= 7; i++) {
       const topX = vanishX + i * (w * 0.048);
       const botX = vanishX + i * (w * 0.175);
-      const fade = 1.0 - Math.min(1.0, Math.abs(i) / 8.5);
-      const lineGrad = ctx.createLinearGradient(topX, horizonY, botX, h);
-      lineGrad.addColorStop(0.0, `rgba(${pal.primaryRgb}, ${(0.24 * fade * playingAlpha).toFixed(3)})`);
-      lineGrad.addColorStop(0.65, `rgba(${pal.secondaryRgb}, ${(0.15 * fade * playingAlpha).toFixed(3)})`);
-      lineGrad.addColorStop(1.0, `rgba(${pal.secondaryRgb}, 0.02)`);
-      ctx.strokeStyle = lineGrad;
+      ctx.strokeStyle = this.cachedStepsFloorLineGrads[i + 7];
       ctx.lineWidth = i === 0 ? 1.0 : 0.75;
       ctx.beginPath();
       ctx.moveTo(topX, horizonY);
@@ -1179,17 +1307,10 @@ export struct StageVisualizer {
     const maxBarH = this.compactMode ? Math.min(72, h * 0.23) : Math.min(114, h * 0.24);
     const baseY = horizonY;
 
-    const barGrad = ctx.createLinearGradient(0, baseY - maxBarH, 0, baseY);
-    barGrad.addColorStop(0.0, pal.highlightHex);
-    barGrad.addColorStop(0.28, pal.accentHex);
-    barGrad.addColorStop(0.66, pal.primaryHex);
-    barGrad.addColorStop(1.0, pal.secondaryHex);
+    const barGrad = this.cachedStepsBarGrad!;
+    const reflectGrad = this.cachedStepsReflectGrad!;
 
-    const reflectGrad = ctx.createLinearGradient(0, baseY, 0, baseY + maxBarH * 0.44);
-    reflectGrad.addColorStop(0.0, `rgba(${pal.primaryRgb}, ${(0.30 * playingAlpha).toFixed(3)})`);
-    reflectGrad.addColorStop(0.6, `rgba(${pal.secondaryRgb}, ${(0.11 * playingAlpha).toFixed(3)})`);
-    reflectGrad.addColorStop(1.0, `rgba(${pal.secondaryRgb}, 0)`);
-
+    ctx.globalAlpha = playingAlpha;
     for (let i = 0; i < count; i++) {
       const val = this.spectrumBars[i];
       const peak = this.spectrumPeaks[i];
@@ -1198,8 +1319,6 @@ export struct StageVisualizer {
       const by = baseY - bh;
 
       // Upper crystalline prism bar
-      ctx.save();
-      ctx.globalAlpha = playingAlpha;
       ctx.fillStyle = barGrad;
       this.fillRoundedBar(ctx, bx, by, barW, bh, Math.min(barW * 0.45, 2.2));
 
@@ -1227,8 +1346,8 @@ export struct StageVisualizer {
       // Attenuated floor mirror reflection
       ctx.fillStyle = reflectGrad;
       this.fillRoundedBar(ctx, bx, baseY + 2, barW, bh * 0.38, Math.min(barW * 0.35, 1.6));
-      ctx.restore();
     }
+    ctx.globalAlpha = 1.0;
 
     // Layer 3: Beat-Synced Horizon Laser Scan + Photonic Spark Pulse
     // Soft horizon glow strip
@@ -1240,13 +1359,7 @@ export struct StageVisualizer {
     ctx.fillRect(0, baseY - 5, w, 10);
 
     // Razor-thin horizon laser hairline
-    const laserGrad = ctx.createLinearGradient(0, baseY, w, baseY);
-    laserGrad.addColorStop(0.0, `rgba(${pal.secondaryRgb}, 0)`);
-    laserGrad.addColorStop(0.18, `rgba(${pal.primaryRgb}, ${(0.62 * playingAlpha).toFixed(3)})`);
-    laserGrad.addColorStop(0.50, `rgba(${pal.highlightRgb}, ${(0.92 * playingAlpha).toFixed(3)})`);
-    laserGrad.addColorStop(0.82, `rgba(${pal.primaryRgb}, ${(0.62 * playingAlpha).toFixed(3)})`);
-    laserGrad.addColorStop(1.0, `rgba(${pal.secondaryRgb}, 0)`);
-    ctx.fillStyle = laserGrad;
+    ctx.fillStyle = this.cachedStepsLaserGrad!;
     ctx.fillRect(0, baseY - 0.6, w, 1.3);
 
     // Traveling photonic spark pulse triggered on every lyric line advance
@@ -1304,48 +1417,28 @@ export struct StageVisualizer {
     ctx.fill();
 
     // Layer 1b: Swirling Stage-Floor Dry-Ice Mist (3 overlapping elliptical fog banks)
-    const mistConfigs: number[][] = [
-      // [baseX, baseY, driftAmp, speed, rxRatio, ryRatio, colorSlot, alpha]
-      [0.26, 0.94, 0.14, 0.34, 0.52, 0.20, 1, 0.26],
-      [0.74, 0.96, 0.16, -0.28, 0.56, 0.22, 0, 0.24],
-      [0.50, 1.02, 0.10, 0.22, 0.68, 0.24, 2, 0.18]
-    ];
-    for (let i = 0; i < mistConfigs.length; i++) {
-      const mc = mistConfigs[i];
+    for (let i = 0; i < TILT_MIST_CONFIGS.length; i++) {
+      const mc = TILT_MIST_CONFIGS[i];
       const mx = w * (mc[0] + Math.sin(t * mc[3] + i * 2.1) * mc[2]);
       const my = h * (mc[1] + Math.cos(t * 0.4 + i) * 0.02);
       const rx = w * mc[4] * (0.95 + this.subBass * 0.10);
       const ry = h * mc[5] * (0.92 + this.subBass * 0.15);
-      const rgb = this.paletteRgbBySlot(pal, mc[6]);
-      const ma = mc[7] * playingAlpha;
 
       ctx.save();
       ctx.translate(mx, my);
-      ctx.scale(1.0, Math.max(0.15, ry / Math.max(1, rx)));
-      const mg = ctx.createRadialGradient(0, 0, 2, 0, 0, rx);
-      mg.addColorStop(0.0, `rgba(${rgb}, ${ma.toFixed(3)})`);
-      mg.addColorStop(0.55, `rgba(${rgb}, ${(ma * 0.42).toFixed(3)})`);
-      mg.addColorStop(1.0, `rgba(${rgb}, 0)`);
-      ctx.fillStyle = mg;
+      ctx.scale(Math.max(0.05, rx / 100), Math.max(0.05, ry / 100));
+      ctx.fillStyle = this.cachedTiltMistGrads[i];
       ctx.beginPath();
-      ctx.arc(0, 0, rx, 0, Math.PI * 2);
+      ctx.arc(0, 0, 100, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
 
     // Layer 2: 5 Multi-Pass Volumetric Concert God-Rays from overhead truss fixtures
-    const beamConfigs: number[][] = [
-      // [originXRatio, baseAngleDeg, sweepDeg, speed, spreadRatio, colorSlot]
-      [0.08, 22, 13, 0.52, 0.22, 0],
-      [0.28, 10, 15, 0.64, 0.19, 2],
-      [0.50, -1, 16, 0.44, 0.20, 3],
-      [0.72, -11, 14, 0.58, 0.19, 1],
-      [0.92, -23, 12, 0.48, 0.22, 0]
-    ];
     const beamLen = Math.hypot(w, h) * 1.12;
 
-    for (let i = 0; i < beamConfigs.length; i++) {
-      const cfg = beamConfigs[i];
+    for (let i = 0; i < TILT_BEAM_CONFIGS.length; i++) {
+      const cfg = TILT_BEAM_CONFIGS[i];
       const ox = w * cfg[0];
       const oy = -14;
       const angleDeg = cfg[1] + Math.sin(t * cfg[3] + i * 1.45) * cfg[2];
@@ -1741,7 +1834,7 @@ export struct StageVisualizer {
               .backgroundColor('#28FFFFFF')
 
             Row()
-              .width(Math.round((this.compactMode ? 76 : 96) * this.activeLineProgressRatio()))
+              .width(this.compactMode ? 76 : 96)
               .height(3)
               .borderRadius(2)
               .linearGradient({
@@ -1758,6 +1851,7 @@ export struct StageVisualizer {
                 offsetX: 0,
                 offsetY: 0
               })
+              .scale({ x: this.activeLineProgressRatio(), y: 1, centerX: '0%', centerY: '50%' })
           }
           .margin({ top: 4 })
         }
@@ -1812,7 +1906,7 @@ export struct StageVisualizer {
       // Active hero line anchored by a live pulsing vertical VU neon energy rail
       if (this.lineAt(0) !== null) {
         Row({ space: 12 }) {
-          // Live pulsing VU neon energy rail (height & glow react to beatBoost + subBass)
+          // Live pulsing VU neon energy rail (GPU scale/translate react to beatBoost + subBass without relayout)
           Column({ space: 3 }) {
             // Top peak cap dot
             Row()
@@ -1821,11 +1915,12 @@ export struct StageVisualizer {
               .borderRadius(1.5)
               .backgroundColor(this.activePalette().highlightHex)
               .opacity(0.65 + this.vuEnergy * 0.35)
+              .translate({ y: (1 - this.vuEnergy) * (this.compactMode ? 22 : 30) })
 
             // Pulsing main VU energy rail
             Column()
               .width(4)
-              .height(Math.round((this.compactMode ? 26 : 36) + this.vuEnergy * (this.compactMode ? 22 : 30)))
+              .height(this.compactMode ? 48 : 66)
               .borderRadius(2)
               .linearGradient({
                 angle: 180,
@@ -1837,10 +1932,16 @@ export struct StageVisualizer {
                 ]
               })
               .shadow({
-                radius: Math.round(10 + this.vuEnergy * 14),
+                radius: 16,
                 color: this.activePalette().glowHex,
                 offsetX: 0,
                 offsetY: 0
+              })
+              .scale({
+                x: 1,
+                y: ((this.compactMode ? 26 : 36) + this.vuEnergy * (this.compactMode ? 22 : 30)) / (this.compactMode ? 48 : 66),
+                centerX: '50%',
+                centerY: '100%'
               })
           }
           .alignItems(HorizontalAlign.Center)
@@ -2165,7 +2266,7 @@ export struct StageVisualizer {
           }
           .padding(4)
           .borderRadius(ThemeTokens.RADIUS_PILL)
-          .backgroundEffect(ThemeTokens.glassDarkOverlay())
+          .backgroundColor('#C814141A')
           .border({ width: 0.8, color: '#38FFFFFF' })
           .shadow({
             radius: 18,

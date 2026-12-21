@@ -1,4 +1,4 @@
-import { curves } from '@kit.ArkUI';
+import { curves, UIContext } from '@kit.ArkUI';
 
 /**
  * Unified Apple-grade motion language for Molly Music.
@@ -32,22 +32,45 @@ export class MotionTokens {
     return curves.springMotion(0.55, 0.95);
   }
 
+  private static buildAnimateParam(reduceMotion: boolean, durationMs: number, curve: ICurve): AnimateParam {
+    if (reduceMotion) {
+      return { duration: Math.min(durationMs, 120), curve: curve };
+    }
+    if (durationMs > 0) {
+      return { duration: durationMs, curve: curve };
+    }
+    return { curve: curve };
+  }
+
   static animate(reduceMotion: boolean, durationMs: number, curve: ICurve, fn: () => void): void {
-    animateTo({
-      duration: reduceMotion ? Math.min(durationMs, 120) : durationMs,
-      curve: curve
-    }, fn);
+    animateTo(MotionTokens.buildAnimateParam(reduceMotion, durationMs, curve), fn);
+  }
+
+  static animateWithContext(
+    uiContext: UIContext,
+    reduceMotion: boolean,
+    durationMs: number,
+    curve: ICurve,
+    fn: () => void
+  ): void {
+    uiContext.animateTo(MotionTokens.buildAnimateParam(reduceMotion, durationMs, curve), fn);
+  }
+
+  private static animateSpring(reduceMotion: boolean, fallbackDurationMs: number, curve: ICurve, fn: () => void): void {
+    // Omit duration for springMotion curves so physics response & damping govern settling.
+    const duration = reduceMotion ? fallbackDurationMs : 0;
+    animateTo(MotionTokens.buildAnimateParam(reduceMotion, duration, curve), fn);
   }
 
   static animateSnappy(reduceMotion: boolean, fn: () => void): void {
-    MotionTokens.animate(reduceMotion, MotionTokens.DURATION_FAST, MotionTokens.snappyCurve(reduceMotion), fn);
+    MotionTokens.animateSpring(reduceMotion, MotionTokens.DURATION_FAST, MotionTokens.snappyCurve(reduceMotion), fn);
   }
 
   static animateSmooth(reduceMotion: boolean, fn: () => void): void {
-    MotionTokens.animate(reduceMotion, MotionTokens.DURATION_STANDARD, MotionTokens.smoothCurve(reduceMotion), fn);
+    MotionTokens.animateSpring(reduceMotion, MotionTokens.DURATION_STANDARD, MotionTokens.smoothCurve(reduceMotion), fn);
   }
 
   static animateSheet(reduceMotion: boolean, fn: () => void): void {
-    MotionTokens.animate(reduceMotion, MotionTokens.DURATION_SHEET, MotionTokens.smoothCurve(reduceMotion), fn);
+    MotionTokens.animateSpring(reduceMotion, MotionTokens.DURATION_SHEET, MotionTokens.smoothCurve(reduceMotion), fn);
   }
 }

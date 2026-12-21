@@ -1001,8 +1001,8 @@ export struct PluginsTab {
   private store: AppStore = AppStore.instance();
 
   aboutToAppear(): void {
-    this.store.refreshAllPluginAccounts().catch(() => {
-      // Non-blocking account badge refresh
+    this.store.refreshMissingPluginAccounts().catch(() => {
+      // Non-blocking lazy account badge hydration
     });
   }
 
@@ -1249,7 +1249,7 @@ export struct PluginsTab {
         right: this.isWide ? ThemeTokens.PAGE_PADDING_H_WIDE : ThemeTokens.PAGE_PADDING_H
       })
       .borderRadius(ThemeTokens.RADIUS_LG)
-      .backgroundColor(this.store.isDark ? '#F022222A' : '#F6FFFFFF')
+      .backgroundColor(this.store.isDark ? '#22222A' : '#FFFFFF')
       .border({ width: 0.9, color: ThemeTokens.glassBorderColor(this.store.isDark) })
       .shadow({
         radius: 26,
@@ -1506,7 +1506,7 @@ export struct PluginsTab {
                   })
                 }
                 .width('100%')
-              }, (src: SourceInfo) => `inst_${src.id}_${src.version}_${src.enabled}_${src.updateVersion}`)
+              }, (src: SourceInfo) => `inst_${src.id}`)
             }
             .width('100%')
             .borderRadius(ThemeTokens.RADIUS_LG)

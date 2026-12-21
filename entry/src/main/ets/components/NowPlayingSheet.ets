@@ -17,6 +17,7 @@ import { ThemeTokens } from '../common/ThemeTokens';
 import { MotionTokens } from '../common/MotionTokens';
 import { BreakpointSystem } from '../common/BreakpointSystem';
 import { I18n } from '../common/I18n';
+import { AppLifecycleState } from '../common/AppLifecycleState';
 import { AppStore } from '../store/AppStore';
 import { CoverArt } from './CoverArt';
 import { LyricsView } from './LyricsView';
@@ -45,6 +46,7 @@ struct VinylTurntableCard {
   @Param reduceMotion: boolean = false;
 
   @Local discAngle: number = 0;
+  @Local lifecycle: AppLifecycleState = AppLifecycleState.connect();
 
   private readonly targetSpeedDegPerSec: number = 22.5;
   private mounted: boolean = false;
@@ -61,7 +63,7 @@ struct VinylTurntableCard {
     this.stopVsync(true);
   }
 
-  @Monitor('isPlaying', 'active', 'reduceMotion')
+  @Monitor('isPlaying', 'active', 'reduceMotion', 'lifecycle.inBackground')
   onPlaybackDepsChanged(): void {
     if (this.mounted) {
       this.syncSpinState();
@@ -69,13 +71,13 @@ struct VinylTurntableCard {
   }
 
   private shouldSpin(): boolean {
-    return this.active && this.isPlaying && !this.reduceMotion;
+    return this.active && this.isPlaying && !this.reduceMotion && !this.lifecycle.inBackground;
   }
 
   private syncSpinState(): void {
     if (this.shouldSpin()) {
       this.startVsync();
-    } else if (!this.active || this.reduceMotion) {
+    } else if (!this.active || this.reduceMotion || this.lifecycle.inBackground) {
       this.stopVsync(true);
     } else if (this.currentSpeed > 0.25) {
       // Paused while visible: keep VSync running briefly for natural turntable brake coast-down
@@ -119,7 +121,7 @@ struct VinylTurntableCard {
   }
 
   private onVsyncFrame(info: displaySync.IntervalInfo): void {
-    if (!this.mounted || !this.active || this.reduceMotion) {
+    if (!this.mounted || !this.active || this.reduceMotion || this.lifecycle.inBackground) {
       this.stopVsync(true);
       return;
     }
@@ -291,7 +293,7 @@ struct VinylTurntableCard {
         .width(this.dim + 12)
         .height(this.dim + 12)
         .borderRadius((this.dim + 12) / 2)
-        .backgroundEffect(ThemeTokens.glassDarkSubtle())
+        .backgroundColor('#1EFFFFFF')
         .border({ width: 0.9, color: '#32FFFFFF' })
         .shadow({
           radius: 36,
@@ -409,6 +411,7 @@ struct SmoothCassetteReel {
   @Param reduceMotion: boolean = false;
 
   @Local reelAngle: number = 0;
+  @Local lifecycle: AppLifecycleState = AppLifecycleState.connect();
 
   private readonly targetSpeedDegPerSec: number = 78.0;
   private mounted: boolean = false;
@@ -425,7 +428,7 @@ struct SmoothCassetteReel {
     this.stopVsync(true);
   }
 
-  @Monitor('shouldSpin', 'active', 'reduceMotion')
+  @Monitor('shouldSpin', 'active', 'reduceMotion', 'lifecycle.inBackground')
   onSpinChanged(): void {
     if (this.mounted) {
       this.syncSpinState();
@@ -433,13 +436,13 @@ struct SmoothCassetteReel {
   }
 
   private canSpin(): boolean {
-    return this.active && this.shouldSpin && !this.reduceMotion;
+    return this.active && this.shouldSpin && !this.reduceMotion && !this.lifecycle.inBackground;
   }
 
   private syncSpinState(): void {
     if (this.canSpin()) {
       this.startVsync();
-    } else if (!this.active || this.reduceMotion) {
+    } else if (!this.active || this.reduceMotion || this.lifecycle.inBackground) {
       this.stopVsync(true);
     } else if (this.currentSpeed > 0.25) {
       this.startVsync();
@@ -482,7 +485,7 @@ struct SmoothCassetteReel {
   }
 
   private onVsyncFrame(info: displaySync.IntervalInfo): void {
-    if (!this.mounted || !this.active || this.reduceMotion) {
+    if (!this.mounted || !this.active || this.reduceMotion || this.lifecycle.inBackground) {
       this.stopVsync(true);
       return;
     }
@@ -597,7 +600,7 @@ struct CassetteDeckCard {
   @Param reduceMotion: boolean = false;
 
   private scaleFactor(): number {
-    return Math.max(0.84, Math.min(1.26, this.deckWidth / 312));
+    return Math.max(0.62, Math.min(1.26, this.deckWidth / 312));
   }
 
   private spoolBoxDim(): number {
@@ -691,7 +694,7 @@ struct CassetteDeckCard {
         this.CassetteScrew()
       }
       .width('100%')
-      .padding({ left: 8, right: 8, top: 7 })
+      .padding({ left: 8, right: 8, top: Math.round(7 * this.scaleFactor()) })
 
       Column({ space: Math.round(9 * this.scaleFactor()) }) {
         // Top label strip with crimson-rose accent stripe, cover art & track name
@@ -797,13 +800,14 @@ struct CassetteDeckCard {
             .width('100%')
 
             Text(this.isLossless ? 'HI-RES' : 'STEREO')
-              .fontSize(Math.max(8.5, Math.round(9.5 * this.scaleFactor())))
+              .fontSize(Math.max(8, Math.round(9.5 * this.scaleFactor())))
               .fontWeight(FontWeight.Bold)
               .fontColor(ThemeTokens.ACCENT_DARK)
-              .letterSpacing(1.4)
+              .letterSpacing(this.scaleFactor() < 0.78 ? 0.8 : 1.4)
+              .maxLines(1)
           }
           .layoutWeight(1)
-          .padding({ left: 10, right: 10 })
+          .padding({ left: this.scaleFactor() < 0.78 ? 4 : 10, right: this.scaleFactor() < 0.78 ? 4 : 10 })
           .alignItems(HorizontalAlign.Center)
 
           this.SpoolWithReel(this.rightCoilDiameter())
@@ -873,11 +877,21 @@ struct CassetteDeckCard {
         .border({ width: 0.8, color: '#30FFFFFF' })
       }
       .width('100%')
-      .padding({ bottom: 6 })
+      .padding({ bottom: Math.round(6 * this.scaleFactor()) })
     }
     .width(this.deckWidth)
+    .height(Math.round(this.deckWidth / 1.46))
+    .justifyContent(FlexAlign.SpaceBetween)
     .borderRadius(ThemeTokens.RADIUS_LG)
-    .backgroundEffect(ThemeTokens.glassDarkOverlay())
+    .backgroundColor('#33FFFFFF')
+    .linearGradient({
+      angle: 155,
+      colors: [
+        ['#40FFFFFF', 0.0],
+        ['#1F1C1C24', 0.55],
+        ['#2E14141A', 1.0]
+      ]
+    })
     .border({ width: 1.2, color: '#45FFFFFF' })
     .shadow({
       radius: 28,
@@ -908,17 +922,24 @@ export struct NowPlayingSheet {
   @Local scrubbing: boolean = false;
   @Local scrubMs: number = 0;
   @Local pressedControl: string = '';
+  @Local volumePopoverOpen: boolean = false;
 
   @Local store: AppStore = AppStore.instance();
   @Local insets: WindowInsets = WindowInsets.connect();
 
   private lastNonZeroVolume: number = 0.85;
+  private mounted: boolean = false;
 
   aboutToAppear(): void {
+    this.mounted = true;
     if (this.store.settings.volume > 0.01) {
       this.lastNonZeroVolume = this.store.settings.volume;
     }
     this.syncStatusBarForNowPlaying();
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
   }
 
   @Monitor('store.nowPlayingOpen', 'store.isDark', 'insets.isHoverTabletop', 'insets.isLandscape')
@@ -929,6 +950,9 @@ export struct NowPlayingSheet {
       this.scrubbing = false;
       this.scrubMs = 0;
       this.pressedControl = '';
+      this.volumePopoverOpen = false;
+    } else {
+      this.volumePopoverOpen = false;
     }
     this.syncStatusBarForNowPlaying();
   }
@@ -937,6 +961,7 @@ export struct NowPlayingSheet {
   onTrackChanged(): void {
     this.scrubbing = false;
     this.scrubMs = 0;
+    this.volumePopoverOpen = false;
     const t = this.store.currentTrack;
     const podcast = this.isPodcast(t);
     if (podcast) {
@@ -998,6 +1023,9 @@ export struct NowPlayingSheet {
   }
 
   private syncStatusBarForNowPlaying(): void {
+    if (!this.mounted) {
+      return;
+    }
     try {
       const hostCtx = this.getUIContext().getHostContext() as common.BaseContext;
       if (!hostCtx) {
@@ -1007,6 +1035,9 @@ export struct NowPlayingSheet {
         ? '#FFFFFF'
         : (this.store.isDark ? '#F5F7F5' : '#141615');
       window.getLastWindow(hostCtx).then((win: window.Window) => {
+        if (!this.mounted) {
+          return;
+        }
         const props: window.SystemBarProperties = {
           statusBarContentColor: contentColor,
           navigationBarContentColor: contentColor
@@ -1027,7 +1058,53 @@ export struct NowPlayingSheet {
   }
 
   private isShortLandscape(): boolean {
-    return this.isWide() && this.insets.heightVp < 560;
+    // Only compact phone & wide-straight phone landscapes (e.g. Mate 90 Pro ~365vp, Pura X View ~440vp).
+    // Unfolded foldables (Mate X8 ~749-776vp) and tablets (>= 800vp) always use the spacious layout.
+    return this.isWide() && this.insets.heightVp < 520;
+  }
+
+  private isUltraShortLandscape(): boolean {
+    return this.isWide() && this.insets.heightVp < 420;
+  }
+
+  private usesCompactVolumePopover(): boolean {
+    return this.isShortLandscape();
+  }
+
+  private toggleVolumePopover(): void {
+    MotionTokens.animateSnappy(this.store.settings.reduceMotion, () => {
+      this.volumePopoverOpen = !this.volumePopoverOpen;
+    });
+  }
+
+  private closeVolumePopover(): void {
+    if (!this.volumePopoverOpen) {
+      return;
+    }
+    MotionTokens.animateSnappy(this.store.settings.reduceMotion, () => {
+      this.volumePopoverOpen = false;
+    });
+  }
+
+  private leftPaneWidthVp(): number {
+    const padL = Math.max(24, this.insets.leftInsetVp + 20);
+    const padR = Math.max(24, this.insets.rightInsetVp + 20);
+    const innerW = Math.max(300, this.insets.widthVp - padL - padR);
+    const ratio = this.insets.widthVp >= 840 ? 0.44 : 0.46;
+    return innerW * ratio;
+  }
+
+  private volumePopoverX(): number {
+    const padL = Math.max(24, this.insets.leftInsetVp + 20);
+    // Align 52vp popover center directly over the trailing circular volume button (34-38vp wide)
+    return Math.max(12, Math.round(padL + this.leftPaneWidthVp() - 45));
+  }
+
+  private volumePopoverBottomMargin(): number {
+    const padB = this.isUltraShortLandscape()
+      ? Math.max(12, this.insets.navBarVp + 4)
+      : Math.max(18, this.insets.navBarVp + 10);
+    return padB + (this.isUltraShortLandscape() ? 58 : 66);
   }
 
   private isPodcast(track: Track | null): boolean {
@@ -1084,11 +1161,16 @@ export struct NowPlayingSheet {
 
   private artworkDimension(): number {
     if (this.isWide()) {
-      // Short landscape (e.g. Pura X landscape ~707x440) vs unfolded square foldable (Mate X8 749x776) vs tablet
-      if (this.insets.heightVp < 560) {
-        const byH = Math.round(this.insets.heightVp * 0.30);
-        const byW = Math.round(this.insets.widthVp * 0.24);
-        return Math.max(132, Math.min(184, Math.min(byH, byW)));
+      // Short landscape uses a two-column ArtworkShowcase (vertical style tabs on left, visual on right),
+      // freeing ~42vp of vertical height so cover/vinyl/cassette render noticeably larger.
+      if (this.isShortLandscape()) {
+        const rightStageW = Math.max(112, Math.round(this.leftPaneWidthVp() - 74));
+        if (this.insets.heightVp < 420) {
+          const byH = Math.round(this.insets.heightVp * 0.37);
+          return Math.max(106, Math.min(148, Math.min(byH, rightStageW)));
+        }
+        const byH = Math.round(this.insets.heightVp * 0.39);
+        return Math.max(132, Math.min(188, Math.min(byH, rightStageW)));
       }
       const leftColW = this.insets.widthVp * 0.44 - 44;
       const byH = Math.round(this.insets.heightVp * 0.34);
@@ -1167,13 +1249,18 @@ export struct NowPlayingSheet {
   }
 
   @Builder
-  StyleOptionPill(style: PlayerStyle, label: string) {
+  StyleOptionPill(style: PlayerStyle, label: string, vertical: boolean = false) {
     Text(label)
       .fontSize(ThemeTokens.FONT_MICRO)
       .fontWeight(this.store.settings.playerStyle === style ? 600 : FontWeight.Normal)
       .fontColor(this.store.settings.playerStyle === style ? '#141416' : '#D8FFFFFF')
-      .padding({ left: 12, right: 12, top: 5, bottom: 5 })
-      .borderRadius(ThemeTokens.RADIUS_PILL)
+      .textAlign(TextAlign.Center)
+      .maxLines(1)
+      .width(vertical ? '100%' : undefined)
+      .padding(vertical
+        ? { left: 10, right: 10, top: this.isUltraShortLandscape() ? 7 : 9, bottom: this.isUltraShortLandscape() ? 7 : 9 }
+        : { left: 12, right: 12, top: 5, bottom: 5 })
+      .borderRadius(vertical ? ThemeTokens.RADIUS_MD : ThemeTokens.RADIUS_PILL)
       .backgroundColor(this.store.settings.playerStyle === style ? '#F5FFFFFF' : Color.Transparent)
       .animation({
         duration: this.store.settings.reduceMotion ? 80 : MotionTokens.DURATION_FAST,
@@ -1203,101 +1290,139 @@ export struct NowPlayingSheet {
   }
 
   @Builder
-  ArtworkShowcase() {
-    Column({ space: 14 }) {
-      // Fixed-height showcase stage prevents any vertical layout jump when switching Cover / Vinyl / Cassette
-      Stack({ alignContent: Alignment.Center }) {
-        if (this.store.settings.playerStyle === 'vinyl') {
-          VinylTurntableCard({
-            dim: this.artworkDimension(),
-            coverUrl: this.store.currentTrack?.album?.imageUrl,
-            sourceId: this.store.currentTrack?.source ?? '',
-            fallbackSeed: this.store.currentTrack ? this.store.currentTrack.id : 'vinyl',
-            isPlaying: this.store.isPlaying,
-            active: this.isArtworkVisible(),
-            reduceMotion: this.store.settings.reduceMotion
-          })
-            .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
-        } else if (this.store.settings.playerStyle === 'cassette') {
-          CassetteDeckCard({
-            deckWidth: this.cassetteDeckWidth(false),
-            coverUrl: this.store.currentTrack?.album?.imageUrl,
-            sourceId: this.store.currentTrack?.source ?? '',
-            fallbackSeed: this.store.currentTrack ? this.store.currentTrack.id : 'tape',
-            trackName: this.store.currentTrack ? this.store.currentTrack.name : I18n.t('app.name'),
-            artistName: this.store.currentTrack
-              ? (artistsDisplay(this.store.currentTrack.artists) || this.store.currentTrack.album?.name || '')
-              : '',
-            isLossless: this.store.isLossless,
-            progressRatio: this.tapeProgressRatio(),
-            shouldSpin: this.isArtworkVisible() && this.store.isPlaying,
-            active: this.isArtworkVisible(),
-            reduceMotion: this.store.settings.reduceMotion
-          })
-            .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
-        } else {
-          Stack({ alignContent: Alignment.Center }) {
-            this.CoverStyleView(this.artworkDimension())
-          }
+  ArtworkStageVisual() {
+    // Fixed-height showcase stage prevents any vertical layout jump when switching Cover / Vinyl / Cassette
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.store.settings.playerStyle === 'vinyl') {
+        VinylTurntableCard({
+          dim: this.artworkDimension(),
+          coverUrl: this.store.currentTrack?.album?.imageUrl,
+          sourceId: this.store.currentTrack?.source ?? '',
+          fallbackSeed: this.store.currentTrack ? this.store.currentTrack.id : 'vinyl',
+          isPlaying: this.store.isPlaying,
+          active: this.isArtworkVisible(),
+          reduceMotion: this.store.settings.reduceMotion
+        })
           .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
+      } else if (this.store.settings.playerStyle === 'cassette') {
+        CassetteDeckCard({
+          deckWidth: this.cassetteDeckWidth(false),
+          coverUrl: this.store.currentTrack?.album?.imageUrl,
+          sourceId: this.store.currentTrack?.source ?? '',
+          fallbackSeed: this.store.currentTrack ? this.store.currentTrack.id : 'tape',
+          trackName: this.store.currentTrack ? this.store.currentTrack.name : I18n.t('app.name'),
+          artistName: this.store.currentTrack
+            ? (artistsDisplay(this.store.currentTrack.artists) || this.store.currentTrack.album?.name || '')
+            : '',
+          isLossless: this.store.isLossless,
+          progressRatio: this.tapeProgressRatio(),
+          shouldSpin: this.isArtworkVisible() && this.store.isPlaying,
+          active: this.isArtworkVisible(),
+          reduceMotion: this.store.settings.reduceMotion
+        })
+          .scale({
+            x: this.cassetteVisualScale(),
+            y: this.cassetteVisualScale()
+          })
+          .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
+      } else {
+        Stack({ alignContent: Alignment.Center }) {
+          this.CoverStyleView(this.artworkDimension())
         }
+        .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
       }
-      .width('100%')
-      .height(this.artworkDimension() + 24)
-      .translate({ x: this.coverSwipeX })
-      .onClick(() => this.openLyricsFromArtwork())
-      .gesture(
-        PanGesture({ direction: PanDirection.Horizontal, distance: 10 })
-          .onActionUpdate((e: GestureEvent) => {
-            // 1:1 immediate finger tracking — no implicit animation lag while dragging
-            this.coverSwipeX = Math.max(-96, Math.min(96, e.offsetX * 0.58));
-          })
-          .onActionEnd((e: GestureEvent) => {
-            const dx = e.offsetX;
-            try {
-              this.getUIContext().animateTo({
-                duration: this.store.settings.reduceMotion ? 80 : MotionTokens.DURATION_FAST,
-                curve: MotionTokens.snappyCurve(this.store.settings.reduceMotion),
-                expectedFrameRateRange: { min: 60, max: 120, expected: 120 }
-              }, () => {
-                this.coverSwipeX = 0;
-              });
-            } catch (_err) {
-              this.coverSwipeX = 0;
-            }
-            if (dx <= -56) {
-              this.store.nextTrack();
-            } else if (dx >= 56) {
-              this.store.prevTrack();
-            }
-          })
-      )
-
-      // Liquid Glass artwork style segmented capsule
-      Row({ space: 4 }) {
-        this.StyleOptionPill('cover', I18n.t('player.styleCover'))
-        this.StyleOptionPill('vinyl', I18n.t('player.styleVinyl'))
-        this.StyleOptionPill('cassette', I18n.t('player.styleCassette'))
-      }
-      .padding(3)
-      .borderRadius(ThemeTokens.RADIUS_PILL)
-      .backgroundEffect(ThemeTokens.glassDarkOverlay())
-      .border({ width: 0.8, color: '#38FFFFFF' })
     }
     .width('100%')
-    .alignItems(HorizontalAlign.Center)
-    .justifyContent(FlexAlign.Center)
+    .height(this.isShortLandscape()
+      ? this.artworkDimension() + 14
+      : this.artworkDimension() + 24)
+    .translate({ x: this.coverSwipeX })
+    .onClick(() => this.openLyricsFromArtwork())
+    .gesture(
+      PanGesture({ direction: PanDirection.Horizontal, distance: 10 })
+        .onActionUpdate((e: GestureEvent) => {
+          // 1:1 immediate finger tracking — no implicit animation lag while dragging
+          this.coverSwipeX = Math.max(-96, Math.min(96, e.offsetX * 0.58));
+        })
+        .onActionEnd((e: GestureEvent) => {
+          const dx = e.offsetX;
+          try {
+            this.getUIContext().animateTo({
+              duration: this.store.settings.reduceMotion ? 80 : MotionTokens.DURATION_FAST,
+              curve: MotionTokens.snappyCurve(this.store.settings.reduceMotion),
+              expectedFrameRateRange: { min: 60, max: 120, expected: 120 }
+            }, () => {
+              this.coverSwipeX = 0;
+            });
+          } catch (_err) {
+            this.coverSwipeX = 0;
+          }
+          if (dx <= -56) {
+            this.store.nextTrack();
+          } else if (dx >= 56) {
+            this.store.prevTrack();
+          }
+        })
+    )
+  }
+
+  @Builder
+  ArtworkShowcase() {
+    if (this.isShortLandscape()) {
+      // Compact landscape two-column layout (regular phone & wide-straight phone ONLY):
+      // Vertical Cover/Vinyl/Cassette switcher on the left, spacious artwork/vinyl/cassette on the right.
+      Row({ space: 10 }) {
+        Column({ space: this.isUltraShortLandscape() ? 3 : 4 }) {
+          this.StyleOptionPill('cover', I18n.t('player.styleCover'), true)
+          this.StyleOptionPill('vinyl', I18n.t('player.styleVinyl'), true)
+          this.StyleOptionPill('cassette', I18n.t('player.styleCassette'), true)
+        }
+        .width(56)
+        .padding(3)
+        .borderRadius(ThemeTokens.RADIUS_LG)
+        .backgroundEffect(ThemeTokens.glassDarkOverlay())
+        .border({ width: 0.8, color: '#38FFFFFF' })
+        .zIndex(2)
+
+        Column() {
+          this.ArtworkStageVisual()
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+        .justifyContent(FlexAlign.Center)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+    } else {
+      Column({ space: 14 }) {
+        this.ArtworkStageVisual()
+
+        // Liquid Glass artwork style segmented capsule
+        Row({ space: 4 }) {
+          this.StyleOptionPill('cover', I18n.t('player.styleCover'))
+          this.StyleOptionPill('vinyl', I18n.t('player.styleVinyl'))
+          this.StyleOptionPill('cassette', I18n.t('player.styleCassette'))
+        }
+        .padding(3)
+        .borderRadius(ThemeTokens.RADIUS_PILL)
+        .backgroundEffect(ThemeTokens.glassDarkOverlay())
+        .border({ width: 0.8, color: '#38FFFFFF' })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Center)
+      .justifyContent(FlexAlign.Center)
+    }
   }
 
   @Builder
   TrackMetaAndControls(compact: boolean = false) {
-    Column({ space: compact ? 5 : 12 }) {
+    Column({ space: this.isUltraShortLandscape() ? 3 : (compact ? 6 : 12) }) {
       // Title, artist, Liquid-Glass Crimson-Rose quality badge, Liquid-Glass heart
       Row({ space: 12 }) {
-        Column({ space: 4 }) {
+        Column({ space: this.isUltraShortLandscape() ? 1 : 4 }) {
           Row({ space: 8 }) {
             Text(this.store.currentTrack ? this.store.currentTrack.name : I18n.t('player.notPlaying'))
-              .fontSize(compact ? ThemeTokens.FONT_SECTION : ThemeTokens.FONT_TITLE)
+              .fontSize(this.isUltraShortLandscape() ? ThemeTokens.FONT_SUBTITLE : (compact ? ThemeTokens.FONT_SECTION : ThemeTokens.FONT_TITLE))
               .fontWeight(FontWeight.Bold)
               .fontColor('#FFFFFF')
               .maxLines(1)
@@ -1316,7 +1441,7 @@ export struct NowPlayingSheet {
               }
               .borderRadius(ThemeTokens.RADIUS_PILL)
               .clip(true)
-              .backgroundEffect(ThemeTokens.glassDarkOverlay())
+              .backgroundColor('#1EFFFFFF')
               .border({ width: 0.8, color: '#38FFFFFF' })
             }
           }
@@ -1357,8 +1482,9 @@ export struct NowPlayingSheet {
           }
           .width(42)
           .height(42)
-          .backgroundColor(Color.Transparent)
-          .backgroundEffect(ThemeTokens.glassDarkOverlay())
+          .backgroundColor(this.store.currentTrack && this.store.isTrackLiked(this.store.currentTrack)
+            ? '#28FF4D6A'
+            : '#24FFFFFF')
           .border({
             width: 0.8,
             color: this.store.currentTrack && this.store.isTrackLiked(this.store.currentTrack)
@@ -1416,7 +1542,7 @@ export struct NowPlayingSheet {
         .padding({ left: 12, right: 8, top: 7, bottom: 7 })
         .alignItems(VerticalAlign.Center)
         .borderRadius(ThemeTokens.RADIUS_MD)
-        .backgroundEffect(ThemeTokens.glassDarkOverlay())
+        .backgroundColor('#3D261218')
         .border({ width: 0.8, color: '#66FF4D6A' })
       }
 
@@ -1461,11 +1587,11 @@ export struct NowPlayingSheet {
       Row() {
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.shuffle'))
-            .fontSize(20)
+            .fontSize(this.isUltraShortLandscape() ? 17 : 20)
             .fontColor([this.store.shuffle ? ThemeTokens.ACCENT_DARK : '#99FFFFFF'])
         }
-        .width(44)
-        .height(44)
+        .width(this.isUltraShortLandscape() ? 36 : 44)
+        .height(this.isUltraShortLandscape() ? 36 : 44)
         .backgroundColor(this.store.shuffle ? '#24FF4D6A' : Color.Transparent)
         .border({ width: this.store.shuffle ? 0.8 : 0, color: '#48FF4D6A' })
         .scale({
@@ -1481,11 +1607,11 @@ export struct NowPlayingSheet {
 
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.backward_end_fill'))
-            .fontSize(28)
+            .fontSize(this.isUltraShortLandscape() ? 20 : (compact ? 22 : 28))
             .fontColor(['#FFFFFF'])
         }
-        .width(52)
-        .height(52)
+        .width(this.isUltraShortLandscape() ? 38 : (compact ? 42 : 52))
+        .height(this.isUltraShortLandscape() ? 38 : (compact ? 42 : 52))
         .backgroundColor(Color.Transparent)
         .scale({
           x: this.pressedControl === 'prev' ? 0.88 : 1,
@@ -1511,8 +1637,8 @@ export struct NowPlayingSheet {
               .fontColor(['#141416'])
           }
         }
-        .width(compact ? 54 : 66)
-        .height(compact ? 54 : 66)
+        .width(this.isUltraShortLandscape() ? 46 : (compact ? 52 : 66))
+        .height(this.isUltraShortLandscape() ? 46 : (compact ? 52 : 66))
         .backgroundColor('#FFFFFF')
         .shadow({
           radius: 26,
@@ -1539,11 +1665,11 @@ export struct NowPlayingSheet {
 
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.forward_end_fill'))
-            .fontSize(28)
+            .fontSize(this.isUltraShortLandscape() ? 20 : (compact ? 22 : 28))
             .fontColor(['#FFFFFF'])
         }
-        .width(52)
-        .height(52)
+        .width(this.isUltraShortLandscape() ? 38 : (compact ? 42 : 52))
+        .height(this.isUltraShortLandscape() ? 38 : (compact ? 42 : 52))
         .backgroundColor(Color.Transparent)
         .scale({
           x: this.pressedControl === 'next' ? 0.88 : 1,
@@ -1558,11 +1684,11 @@ export struct NowPlayingSheet {
 
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph(this.repeatIcon())
-            .fontSize(20)
+            .fontSize(this.isUltraShortLandscape() ? 17 : 20)
             .fontColor([this.store.repeat !== RepeatMode.Off ? ThemeTokens.ACCENT_DARK : '#99FFFFFF'])
         }
-        .width(44)
-        .height(44)
+        .width(this.isUltraShortLandscape() ? 36 : (compact ? 38 : 44))
+        .height(this.isUltraShortLandscape() ? 36 : (compact ? 38 : 44))
         .backgroundColor(this.store.repeat !== RepeatMode.Off ? '#24FF4D6A' : Color.Transparent)
         .border({ width: this.store.repeat !== RepeatMode.Off ? 0.8 : 0, color: '#48FF4D6A' })
         .scale({
@@ -1575,45 +1701,82 @@ export struct NowPlayingSheet {
         })
         .onTouch((e: TouchEvent) => this.bindPressState('repeat', e))
         .onClick(() => this.store.cycleRepeat())
+
+        if (compact && this.usesCompactVolumePopover()) {
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph(this.store.settings.volume <= 0.01
+              ? $r('sys.symbol.speaker_slash_fill')
+              : $r('sys.symbol.speaker_wave_2_fill'))
+              .fontSize(this.isUltraShortLandscape() ? 16 : 18)
+              .fontColor([this.store.settings.volume <= 0.01
+                ? ThemeTokens.ACCENT_DARK
+                : (this.volumePopoverOpen ? '#FFFFFF' : '#CCFFFFFF')])
+          }
+          .width(this.isUltraShortLandscape() ? 34 : 38)
+          .height(this.isUltraShortLandscape() ? 34 : 38)
+          .backgroundColor(this.volumePopoverOpen
+            ? '#38FFFFFF'
+            : (this.store.settings.volume <= 0.01 ? '#24FF4D6A' : '#1EFFFFFF'))
+          .border({
+            width: 0.8,
+            color: this.volumePopoverOpen
+              ? '#66FFFFFF'
+              : (this.store.settings.volume <= 0.01 ? '#48FF4D6A' : '#2EFFFFFF')
+          })
+          .scale({
+            x: this.pressedControl === 'volume' ? 0.88 : 1,
+            y: this.pressedControl === 'volume' ? 0.88 : 1
+          })
+          .animation({
+            duration: this.store.settings.reduceMotion ? 0 : MotionTokens.DURATION_MICRO,
+            curve: MotionTokens.snappyCurve(this.store.settings.reduceMotion)
+          })
+          .onTouch((e: TouchEvent) => this.bindPressState('volume', e))
+          .onClick(() => this.toggleVolumePopover())
+        }
       }
       .width('100%')
       .justifyContent(FlexAlign.SpaceBetween)
       .alignItems(VerticalAlign.Center)
 
-      // Volume slider with one-tap mute/unmute
-      Row({ space: 10 }) {
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(this.store.settings.volume <= 0.01
-            ? $r('sys.symbol.speaker_slash_fill')
-            : $r('sys.symbol.speaker_wave_2_fill'))
-            .fontSize(15)
-            .fontColor([this.store.settings.volume <= 0.01 ? ThemeTokens.ACCENT_DARK : '#99FFFFFF'])
-        }
-        .width(30)
-        .height(30)
-        .backgroundColor(Color.Transparent)
-        .onClick(() => this.toggleMute())
+      // Full inline volume slider on portrait, unfolded foldable, hover tabletop & tablet;
+      // on compact phone / wide-straight phone landscapes it collapses into the transport volume icon popover.
+      if (!compact || !this.usesCompactVolumePopover()) {
+        Row({ space: 10 }) {
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph(this.store.settings.volume <= 0.01
+              ? $r('sys.symbol.speaker_slash_fill')
+              : $r('sys.symbol.speaker_wave_2_fill'))
+              .fontSize(15)
+              .fontColor([this.store.settings.volume <= 0.01 ? ThemeTokens.ACCENT_DARK : '#99FFFFFF'])
+          }
+          .width(30)
+          .height(30)
+          .backgroundColor(Color.Transparent)
+          .onClick(() => this.toggleMute())
 
-        Slider({
-          value: Math.round(this.store.settings.volume * 100),
-          min: 0,
-          max: 100,
-          style: SliderStyle.OutSet
-        })
-          .layoutWeight(1)
-          .blockColor('#E6FFFFFF')
-          .trackColor('#26FFFFFF')
-          .selectedColor('#CCFFFFFF')
-          .trackThickness(3)
-          .onChange((val: number) => {
-            if (val > 1) {
-              this.lastNonZeroVolume = val / 100;
-            }
-            this.store.setVolume(val / 100);
+          Slider({
+            value: Math.round(this.store.settings.volume * 100),
+            min: 0,
+            max: 100,
+            style: SliderStyle.OutSet
           })
+            .layoutWeight(1)
+            .blockColor('#E6FFFFFF')
+            .trackColor('#26FFFFFF')
+            .selectedColor('#CCFFFFFF')
+            .trackThickness(3)
+            .onChange((val: number, mode: SliderChangeMode) => {
+              if (val > 1) {
+                this.lastNonZeroVolume = val / 100;
+              }
+              const persist = mode === SliderChangeMode.End || mode === SliderChangeMode.Click;
+              this.store.setVolume(val / 100, persist);
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
   }
@@ -1667,7 +1830,7 @@ export struct NowPlayingSheet {
       .width('100%')
       .padding(16)
       .borderRadius(ThemeTokens.RADIUS_LG)
-      .backgroundEffect(ThemeTokens.glassDarkSubtle())
+      .backgroundColor('#18FFFFFF')
       .border({ width: 0.8, color: '#30FFFFFF' })
     }
     .width('100%')
@@ -1690,6 +1853,18 @@ export struct NowPlayingSheet {
    * Computes authentic 1.58:1 Compact Cassette deck width dynamically from available width & height
    * across Phone, Pura X, Foldable Dual-Pane, Tablet, and 90-degree Hover Tabletop top-screen.
    */
+  private cassetteVisualScale(): number {
+    if (!this.isShortLandscape()) {
+      return 1.0;
+    }
+    const rightStageW = Math.max(150, this.leftPaneWidthVp() - 78);
+    const maxBoxH = Math.max(98, this.artworkDimension() - 12);
+    // Natural size of a 286vp cassette deck is ~286x196vp; leave generous vertical gap above the heart button
+    const byW = (rightStageW - 4) / 286;
+    const byH = maxBoxH / 196;
+    return Math.max(0.46, Math.min(0.92, Math.min(byW, byH)));
+  }
+
   private cassetteDeckWidth(forHover: boolean): number {
     if (forHover) {
       const availH = Math.max(150, this.insets.hoverTopPaneHeightVp() - this.insets.statusBarVp - 40);
@@ -1699,6 +1874,10 @@ export struct NowPlayingSheet {
       return Math.max(280, Math.min(388, Math.min(byH, byW)));
     }
     if (this.isWide()) {
+      if (this.isShortLandscape()) {
+        // Keep full authentic internal proportions; cassetteVisualScale() fits height cleanly
+        return 286;
+      }
       const colRatio = this.insets.widthVp >= 840 ? 0.44 : 0.46;
       const leftColW = Math.round(this.insets.widthVp * colRatio - 36);
       const byH = Math.round((this.artworkDimension() + 18) * 1.58);
@@ -1899,8 +2078,7 @@ export struct NowPlayingSheet {
           }
           .width(34)
           .height(34)
-          .backgroundColor(Color.Transparent)
-          .backgroundEffect(ThemeTokens.glassDarkOverlay())
+          .backgroundColor('#24FFFFFF')
           .border({ width: 0.8, color: '#38FFFFFF' })
           .onClick(() => this.dismiss())
 
@@ -1914,7 +2092,7 @@ export struct NowPlayingSheet {
               }
               .padding(3)
               .borderRadius(ThemeTokens.RADIUS_PILL)
-              .backgroundEffect(ThemeTokens.glassDarkOverlay())
+              .backgroundColor('#24FFFFFF')
               .border({ width: 0.8, color: '#38FFFFFF' })
 
               // Contextual Sub-Switcher for active top-screen mode
@@ -1926,7 +2104,7 @@ export struct NowPlayingSheet {
                 }
                 .padding(3)
                 .borderRadius(ThemeTokens.RADIUS_PILL)
-                .backgroundEffect(ThemeTokens.glassDarkOverlay())
+                .backgroundColor('#20FFFFFF')
                 .border({ width: 0.8, color: '#30FFFFFF' })
               } else if (this.hoverTopMode === 'stage') {
                 Row({ space: 3 }) {
@@ -1936,7 +2114,7 @@ export struct NowPlayingSheet {
                 }
                 .padding(3)
                 .borderRadius(ThemeTokens.RADIUS_PILL)
-                .backgroundEffect(ThemeTokens.glassDarkOverlay())
+                .backgroundColor('#20FFFFFF')
                 .border({ width: 0.8, color: '#30FFFFFF' })
               }
             }
@@ -1954,7 +2132,9 @@ export struct NowPlayingSheet {
           .width(34)
           .height(34)
           .backgroundColor(this.hoverBottomQueue ? '#F5FFFFFF' : Color.Transparent)
-          .backgroundEffect(this.hoverBottomQueue ? undefined : ThemeTokens.glassDarkOverlay())
+          .backgroundEffect(this.hoverBottomQueue
+            ? { radius: 0, saturation: 1, brightness: 1, color: Color.Transparent }
+            : ThemeTokens.glassDarkOverlay())
           .border({ width: 0.8, color: this.hoverBottomQueue ? '#88FFFFFF' : '#38FFFFFF' })
           .onClick(() => {
             this.hoverBottomQueue = !this.hoverBottomQueue;
@@ -2133,8 +2313,10 @@ export struct NowPlayingSheet {
           .padding({
             left: Math.max(18, this.insets.leftInsetVp + 12),
             right: Math.max(18, this.insets.rightInsetVp + 12),
-            top: this.insets.statusBarVp + 8,
-            bottom: 8
+            top: this.isUltraShortLandscape()
+              ? Math.max(4, this.insets.statusBarVp + 1)
+              : (this.isShortLandscape() ? Math.max(6, this.insets.statusBarVp + 2) : this.insets.statusBarVp + 8),
+            bottom: this.isUltraShortLandscape() ? 2 : (this.isShortLandscape() ? 4 : 8)
           })
           .gesture(
             PanGesture({ direction: PanDirection.Vertical, distance: 8 })
@@ -2157,7 +2339,7 @@ export struct NowPlayingSheet {
           if (this.isWide()) {
             // Duo Split-Pane Layout for Unfolded Foldables (Mate X8), Pura X Landscape, & Tablets
             Row({ space: this.insets.widthVp >= 840 ? 28 : 20 }) {
-              Column({ space: this.isShortLandscape() ? 8 : 16 }) {
+              Column({ space: this.isUltraShortLandscape() ? 4 : (this.isShortLandscape() ? 8 : 16) }) {
                 this.ArtworkShowcase()
                 this.TrackMetaAndControls(this.isShortLandscape())
               }
@@ -2205,7 +2387,9 @@ export struct NowPlayingSheet {
               left: Math.max(24, this.insets.leftInsetVp + 20),
               right: Math.max(24, this.insets.rightInsetVp + 20),
               top: this.isShortLandscape() ? 2 : 8,
-              bottom: Math.max(16, this.insets.navBarVp + 10)
+              bottom: this.isUltraShortLandscape()
+                ? Math.max(12, this.insets.navBarVp + 4)
+                : (this.isShortLandscape() ? Math.max(18, this.insets.navBarVp + 10) : Math.max(16, this.insets.navBarVp + 10))
             })
           } else {
             // Phone / Pura X Portrait Single-Column Layout (centered maxWidth for balanced 16:10 proportions)
@@ -2332,8 +2516,7 @@ export struct NowPlayingSheet {
                     }
                     .width(34)
                     .height(34)
-                    .backgroundColor(Color.Transparent)
-                    .backgroundEffect(ThemeTokens.glassDarkSubtle())
+                    .backgroundColor('#22FFFFFF')
                     .border({ width: 0.8, color: '#38FFFFFF' })
                     .onClick(() => this.store.nextTrack())
                   }
@@ -2359,6 +2542,84 @@ export struct NowPlayingSheet {
         }
         .width('100%')
         .height('100%')
+        }
+
+        // 4. Compact landscape vertical volume popover (click outside or tap speaker icon again to close)
+        if (this.volumePopoverOpen && this.usesCompactVolumePopover()) {
+          Stack({ alignContent: Alignment.BottomStart }) {
+            Column()
+              .width('100%')
+              .height('100%')
+              .backgroundColor('#01000000')
+              .onClick(() => this.closeVolumePopover())
+
+            Column({ space: 8 }) {
+              Text(`${Math.round(this.store.settings.volume * 100)}%`)
+                .fontSize(ThemeTokens.FONT_MICRO)
+                .fontWeight(600)
+                .fontColor('#E6FFFFFF')
+                .maxLines(1)
+
+              Slider({
+                value: Math.round(this.store.settings.volume * 100),
+                min: 0,
+                max: 100,
+                style: SliderStyle.OutSet,
+                direction: Axis.Vertical,
+                reverse: true
+              })
+                .height(this.isUltraShortLandscape() ? 120 : 138)
+                .blockColor('#FFFFFF')
+                .trackColor('#30FFFFFF')
+                .selectedColor('#FFFFFF')
+                .trackThickness(4)
+                .onChange((val: number, mode: SliderChangeMode) => {
+                  if (val > 1) {
+                    this.lastNonZeroVolume = val / 100;
+                  }
+                  const persist = mode === SliderChangeMode.End || mode === SliderChangeMode.Click;
+                  this.store.setVolume(val / 100, persist);
+                })
+
+              Button({ type: ButtonType.Circle }) {
+                SymbolGlyph(this.store.settings.volume <= 0.01
+                  ? $r('sys.symbol.speaker_slash_fill')
+                  : $r('sys.symbol.speaker_wave_2_fill'))
+                  .fontSize(15)
+                  .fontColor([this.store.settings.volume <= 0.01 ? ThemeTokens.ACCENT_DARK : '#E6FFFFFF'])
+              }
+              .width(32)
+              .height(32)
+              .backgroundColor(this.store.settings.volume <= 0.01 ? '#28FF4D6A' : '#24FFFFFF')
+              .border({
+                width: 0.8,
+                color: this.store.settings.volume <= 0.01 ? '#55FF4D6A' : '#38FFFFFF'
+              })
+              .onClick(() => this.toggleMute())
+            }
+            .width(52)
+            .alignItems(HorizontalAlign.Center)
+            .padding({ left: 6, right: 6, top: 10, bottom: 8 })
+            .margin({
+              left: this.volumePopoverX(),
+              bottom: this.volumePopoverBottomMargin()
+            })
+            .borderRadius(26)
+            .backgroundColor('#E61E1E26')
+            .border({ width: 0.9, color: '#45FFFFFF' })
+            .shadow({
+              radius: 26,
+              color: '#66000000',
+              offsetX: 0,
+              offsetY: 10
+            })
+            .transition(TransitionEffect.OPACITY
+              .combine(TransitionEffect.scale({ x: 0.9, y: 0.9 }))
+              .combine(TransitionEffect.translate({ y: 12 })))
+          }
+          .width('100%')
+          .height('100%')
+          .transition(TransitionEffect.OPACITY)
         }
       }
       .width('100%')

@@ -241,10 +241,12 @@ export struct SignInDialog {
               }
             }
             .width('100%')
+            .padding({ bottom: 4 })
             .alignItems(HorizontalAlign.Center)
           }
           .width('100%')
-          .constraintSize({ maxHeight: 360 })
+          .flexShrink(1)
+          .constraintSize({ maxHeight: 440 })
           .align(Alignment.Top)
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
@@ -587,6 +589,7 @@ export struct InstallConfirmDialog {
             .padding(14)
           }
           .width('100%')
+          .flexShrink(1)
           .constraintSize({ maxHeight: 280 })
           .align(Alignment.TopStart)
           .scrollBar(BarState.Auto)
