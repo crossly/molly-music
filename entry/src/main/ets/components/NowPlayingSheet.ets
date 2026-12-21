@@ -1151,10 +1151,19 @@ export struct NowPlayingSheet {
   }
 
   private dismiss(): void {
-    MotionTokens.animateSheet(this.store.settings.reduceMotion, () => {
+    try {
+      this.getUIContext().animateTo({
+        duration: this.store.settings.reduceMotion ? 80 : 300,
+        curve: Curve.FastOutSlowIn,
+        expectedFrameRateRange: { min: 60, max: 120, expected: 120 }
+      }, () => {
+        this.sheetOffsetY = 0;
+        this.store.closeNowPlaying();
+      });
+    } catch (_e) {
       this.sheetOffsetY = 0;
       this.store.closeNowPlaying();
-    });
+    }
   }
 
   @Builder
@@ -2354,8 +2363,10 @@ export struct NowPlayingSheet {
       }
       .width('100%')
       .height('100%')
+      .backgroundColor('#0A090C')
+      .clip(true)
       .translate({ y: this.sheetOffsetY })
-      .transition(TransitionEffect.translate({ y: 500 }).combine(TransitionEffect.OPACITY))
+      .transition(TransitionEffect.translate({ y: Math.max(960, this.insets.heightVp + 80) }))
     }
   }
 }

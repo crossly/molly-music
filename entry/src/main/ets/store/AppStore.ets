@@ -33,6 +33,7 @@ import { PluginManager } from '../plugin/PluginManager';
 import { RemoteBridgeTestResult, RemoteHelperBridge } from '../plugin/RemoteHelperBridge';
 import {
   CommunitySearchPage,
+  ConfirmModalState,
   DetailRoute,
   InstallConfirmState,
   MainTab,
@@ -84,6 +85,20 @@ function createEmptyInstallModal(): InstallConfirmState {
     pending: null,
     installing: false,
     error: ''
+  };
+}
+
+function createEmptyConfirmModal(): ConfirmModalState {
+  return {
+    visible: false,
+    title: '',
+    message: '',
+    confirmLabel: '',
+    cancelLabel: '',
+    icon: 'warning',
+    destructive: true,
+    busy: false,
+    onConfirm: null
   };
 }
 
@@ -146,6 +161,7 @@ export class AppStore {
   @Trace sources: SourceInfo[] = [];
   @Trace activeCaps: SourceCapabilities = createEmptyCapabilities();
   @Trace account: Account | null = null;
+  @Trace pluginAccounts: Record<string, Account | null> = {};
   @Trace needsSignIn: boolean = false;
   @Trace needsSetup: boolean = false;
   @Trace setupReason: string = '';
@@ -194,6 +210,7 @@ export class AppStore {
   @Trace signInModal: SignInModalState = createEmptySignInModal();
   @Trace webSignInModal: WebSignInModalState = createEmptyWebSignInModal();
   @Trace installModal: InstallConfirmState = createEmptyInstallModal();
+  @Trace confirmModal: ConfirmModalState = createEmptyConfirmModal();
   @Trace pluginLogs: PluginLogEntry[] = [];
 
   @Trace snapshotSourceName: string = '';
@@ -218,9 +235,11 @@ export class AppStore {
   private activeSignInPluginId: string = '';
   private homeLoadSeq: number = 0;
   private accountLoadSeq: number = 0;
+  private pluginAccountSeqMap: Map<string, number> = new Map<string, number>();
   private playlistsLoadSeq: number = 0;
   private recentLoadSeq: number = 0;
   private installSeq: number = 0;
+  private confirmSeq: number = 0;
   private likeSeqMap: Map<string, number> = new Map<string, number>();
   private pendingWebSignInResolve: ((cookie: string) => void) | null = null;
   private pendingWebSignInReject: ((err: Error) => void) | null = null;
@@ -339,6 +358,11 @@ export class AppStore {
       this.activeSourceId === initialSourceId;
     this.ready = true;
     await this.switchSource(initialSourceId, hasHydratedHome);
+
+    // Populate signed-in states for all enabled plugins in background (non-blocking)
+    this.refreshAllPluginAccounts().catch(() => {
+      // Non-blocking account badge hydration
+    });
 
     // Defer disk directory size scans until idle so cold start stays instantaneous
     if (this.storageScanTimer !== -1) {
@@ -630,7 +654,7 @@ export class AppStore {
     this.snapshotSourceName = src.info().name;
     this.activeCaps = src.capabilities();
     this.detailStack = [];
-    this.account = null;
+    this.account = this.getCachedPluginAccount(src.id);
     this.needsSignIn = false;
     this.needsSetup = false;
     this.setupReason = '';
@@ -837,16 +861,108 @@ export class AppStore {
     }
   }
 
+  private getCachedPluginAccount(sourceId: string): Account | null {
+    const val = this.pluginAccounts[sourceId];
+    return val !== undefined ? val : null;
+  }
+
+  private setPluginAccountEntry(sourceId: string, acct: Account | null, removeKey: boolean = false): void {
+    const next: Record<string, Account | null> = {};
+    const keys = Object.keys(this.pluginAccounts);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (k !== sourceId) {
+        next[k] = this.pluginAccounts[k];
+      }
+    }
+    if (!removeKey) {
+      next[sourceId] = acct;
+    }
+    this.pluginAccounts = next;
+  }
+
+  accountForSource(sourceId: string): Account | null {
+    if (this.pluginAccounts[sourceId] !== undefined) {
+      return this.pluginAccounts[sourceId];
+    }
+    if (sourceId === this.activeSourceId) {
+      return this.account;
+    }
+    return null;
+  }
+
+  async refreshPluginAccount(sourceId: string): Promise<void> {
+    const src = this.getSource(sourceId);
+    const seq = (this.pluginAccountSeqMap.get(sourceId) ?? 0) + 1;
+    this.pluginAccountSeqMap.set(sourceId, seq);
+    if (!src || !src.info().enabled || !src.can('account')) {
+      this.setPluginAccountEntry(sourceId, null);
+      if (sourceId === this.activeSourceId) {
+        this.account = null;
+      }
+      return;
+    }
+    try {
+      const acc = await src.account();
+      if (this.pluginAccountSeqMap.get(sourceId) !== seq) {
+        return;
+      }
+      this.setPluginAccountEntry(sourceId, acc);
+      if (sourceId === this.activeSourceId) {
+        this.account = acc;
+        if (acc !== null) {
+          this.needsSignIn = false;
+        }
+      }
+    } catch (err) {
+      if (this.pluginAccountSeqMap.get(sourceId) !== seq) {
+        return;
+      }
+      if (err instanceof MusicError && err.code === 'signIn') {
+        this.setPluginAccountEntry(sourceId, null);
+        if (sourceId === this.activeSourceId) {
+          this.account = null;
+          this.needsSignIn = true;
+        }
+      }
+    }
+  }
+
+  async refreshAllPluginAccounts(): Promise<void> {
+    const tasks: Promise<void>[] = [];
+    for (let i = 0; i < this.sources.length; i++) {
+      const info = this.sources[i];
+      if (!info.enabled || info.isLocal) {
+        continue;
+      }
+      const src = this.getSource(info.id);
+      if (src && src.can('account')) {
+        tasks.push(this.refreshPluginAccount(info.id));
+      }
+    }
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
+    }
+  }
+
   async refreshAccount(): Promise<void> {
     const src = this.getActiveSource();
     const seq = ++this.accountLoadSeq;
     if (!src || !src.can('account')) {
+      if (src) {
+        this.setPluginAccountEntry(src.id, null);
+      }
       this.account = null;
       return;
     }
     const sourceId = src.id;
+    const pSeq = (this.pluginAccountSeqMap.get(sourceId) ?? 0) + 1;
+    this.pluginAccountSeqMap.set(sourceId, pSeq);
     try {
       const acc = await src.account();
+      if (this.pluginAccountSeqMap.get(sourceId) === pSeq) {
+        this.setPluginAccountEntry(sourceId, acc);
+      }
       if (seq !== this.accountLoadSeq || this.activeSourceId !== sourceId) {
         return;
       }
@@ -855,10 +971,13 @@ export class AppStore {
         this.needsSignIn = false;
       }
     } catch (err) {
-      if (seq !== this.accountLoadSeq || this.activeSourceId !== sourceId) {
-        return;
-      }
       if (err instanceof MusicError && err.code === 'signIn') {
+        if (this.pluginAccountSeqMap.get(sourceId) === pSeq) {
+          this.setPluginAccountEntry(sourceId, null);
+        }
+        if (seq !== this.accountLoadSeq || this.activeSourceId !== sourceId) {
+          return;
+        }
         this.account = null;
         this.needsSignIn = true;
       }
@@ -1331,6 +1450,9 @@ export class AppStore {
       }
       this.activeSignInPluginId = '';
       this.signInModal = createEmptySignInModal();
+      const nextPSeq = (this.pluginAccountSeqMap.get(targetId) ?? 0) + 1;
+      this.pluginAccountSeqMap.set(targetId, nextPSeq);
+      this.setPluginAccountEntry(targetId, acc);
       if (this.activeSourceId === targetId) {
         this.account = acc;
         this.needsSignIn = false;
@@ -1417,6 +1539,9 @@ export class AppStore {
     try {
       await src.signOut();
       this.homeCache.delete(pluginId);
+      const nextPSeq = (this.pluginAccountSeqMap.get(pluginId) ?? 0) + 1;
+      this.pluginAccountSeqMap.set(pluginId, nextPSeq);
+      this.setPluginAccountEntry(pluginId, null);
       if (pluginId === this.activeSourceId) {
         this.account = null;
         this.myPlaylists = [];
@@ -1646,6 +1771,69 @@ export class AppStore {
     this.installModal = createEmptyInstallModal();
   }
 
+  openConfirmModal(
+    title: string,
+    message: string,
+    confirmLabel: string,
+    onConfirm: () => Promise<void> | void,
+    icon: 'trash' | 'signOut' | 'warning' = 'trash',
+    destructive: boolean = true,
+    cancelLabel: string = ''
+  ): void {
+    this.confirmSeq++;
+    this.confirmModal = {
+      visible: true,
+      title: title,
+      message: message,
+      confirmLabel: confirmLabel,
+      cancelLabel: cancelLabel.length > 0 ? cancelLabel : I18n.t('common.cancel'),
+      icon: icon,
+      destructive: destructive,
+      busy: false,
+      onConfirm: onConfirm
+    };
+  }
+
+  dismissConfirmModal(): void {
+    if (this.confirmModal.busy) {
+      return;
+    }
+    this.confirmSeq++;
+    this.confirmModal = createEmptyConfirmModal();
+  }
+
+  async acceptConfirmModal(): Promise<void> {
+    if (!this.confirmModal.visible || this.confirmModal.busy) {
+      return;
+    }
+    const action = this.confirmModal.onConfirm;
+    if (action === null) {
+      this.confirmModal = createEmptyConfirmModal();
+      return;
+    }
+    const seq = this.confirmSeq;
+    this.confirmModal = {
+      visible: true,
+      title: this.confirmModal.title,
+      message: this.confirmModal.message,
+      confirmLabel: this.confirmModal.confirmLabel,
+      cancelLabel: this.confirmModal.cancelLabel,
+      icon: this.confirmModal.icon,
+      destructive: this.confirmModal.destructive,
+      busy: true,
+      onConfirm: action
+    };
+    try {
+      await action();
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === this.confirmSeq) {
+        this.confirmModal = createEmptyConfirmModal();
+      }
+    }
+  }
+
   async togglePluginEnabled(pluginId: string): Promise<void> {
     if (!this.pluginManager || pluginId === 'local') {
       return;
@@ -1662,7 +1850,11 @@ export class AppStore {
     this.pluginManager.setDisabledIds(nextSettings.disabledPlugins);
     this.rebuildSourcesList();
 
-    if (!enabling) {
+    if (enabling) {
+      this.refreshPluginAccount(pluginId).catch(() => {
+        // Non-blocking
+      });
+    } else {
       this.homeCache.delete(pluginId);
       if (this.activeSignInPluginId === pluginId ||
           this.signInModal.pluginId === pluginId ||
@@ -1688,6 +1880,8 @@ export class AppStore {
       }
       await this.pluginManager.removePlugin(pluginId);
       this.homeCache.delete(pluginId);
+      this.pluginAccountSeqMap.delete(pluginId);
+      this.setPluginAccountEntry(pluginId, null, true);
       const nextSettings = cloneSettings(this.settings);
       const filtered: string[] = [];
       for (let i = 0; i < nextSettings.disabledPlugins.length; i++) {
@@ -1746,8 +1940,8 @@ export class AppStore {
       return;
     }
     await src.setSetting(key, value);
+    this.homeCache.delete(pluginId);
     if (this.activeSourceId === pluginId) {
-      this.homeCache.delete(pluginId);
       this.needsSetup = false;
       this.setupReason = '';
       await Promise.all([
@@ -1755,6 +1949,10 @@ export class AppStore {
         this.refreshHome(true),
         this.refreshPlaylists()
       ]);
+    } else if (src.can('account')) {
+      this.refreshPluginAccount(pluginId).catch(() => {
+        // Non-blocking account check after inactive plugin setting update
+      });
     }
   }
 

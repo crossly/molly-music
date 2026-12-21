@@ -894,23 +894,12 @@ export struct LibraryTab {
       .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
+
+      if (this.hasActiveModal()) {
+        this.ActiveModalOverlay()
+      }
     }
     .width('100%')
     .height('100%')
-    .bindContentCover(this.hasActiveModal(), this.ActiveModalOverlay(), {
-      modalTransition: ModalTransition.NONE,
-      backgroundColor: Color.Transparent,
-      onWillDismiss: (action: DismissContentCoverAction) => {
-        if (!this.busy) {
-          this.dismissActiveModal();
-          action.dismiss();
-        }
-      },
-      onDisappear: () => {
-        if (!this.busy) {
-          this.dismissActiveModal();
-        }
-      }
-    })
   }
 }

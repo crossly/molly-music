@@ -125,6 +125,7 @@ export struct CoverArt {
   @Param elevated: boolean = false;
   @Param fallbackSeed: string = '';
   @Param fallbackIcon: Resource = $r('sys.symbol.music_fill');
+  @Param skipPluginHeaders: boolean = false;
 
   @Local loaded: boolean = false;
   @Local failed: boolean = false;
@@ -134,6 +135,9 @@ export struct CoverArt {
 
   private loadSeq: number = 0;
   private mounted: boolean = false;
+  private lastResolvedUrl: string = '';
+  private lastHeadersKey: string = '';
+  private lastUseHeaderLoader: boolean = false;
 
   aboutToAppear(): void {
     this.mounted = true;
@@ -145,13 +149,28 @@ export struct CoverArt {
     this.loadSeq += 1;
   }
 
-  @Monitor('url', 'sourceId', 'store.activeSourceId')
+  @Monitor('url', 'sourceId', 'skipPluginHeaders', 'store.activeSourceId')
   onUrlOrSourceChange(): void {
     this.syncImageLoad();
   }
 
   private effectiveSourceId(): string {
     return this.sourceId.length > 0 ? this.sourceId : this.store.activeSourceId;
+  }
+
+  private headersCacheKey(headers: Record<string, string> | null): string {
+    if (headers === null) {
+      return '';
+    }
+    const keys = Object.keys(headers).sort();
+    if (keys.length === 0) {
+      return '';
+    }
+    const parts: string[] = [];
+    for (let i = 0; i < keys.length; i++) {
+      parts.push(`${keys[i]}=${headers[keys[i]]}`);
+    }
+    return parts.join('\n');
   }
 
   private resolvedUrl(): string {
@@ -176,26 +195,50 @@ export struct CoverArt {
   }
 
   private syncImageLoad(): void {
+    const resolved = this.resolvedUrl();
+    const isHttp = resolved.length > 0 && this.isHttpUrl(resolved);
+    const effSource = this.effectiveSourceId();
+    const headers = (isHttp && !this.skipPluginHeaders)
+      ? this.store.headersForImage(resolved, effSource)
+      : null;
+    const headersKey = this.headersCacheKey(headers);
+    const useHeader = isHttp && headersKey.length > 0;
+
+    // Avoid resetting loaded/failed state when URL and effective headers are unchanged
+    // (e.g., store.activeSourceId changes after installing/switching another plugin).
+    // ArkUI Image will not re-fire onComplete() for an identical src string.
+    if (
+      resolved === this.lastResolvedUrl &&
+      useHeader === this.lastUseHeaderLoader &&
+      headersKey === this.lastHeadersKey
+    ) {
+      if (this.loaded || this.failed || resolved.length === 0 || !isHttp) {
+        return;
+      }
+      if (useHeader && this.headerPixelMap !== null) {
+        return;
+      }
+      if (!useHeader && this.lastResolvedUrl.length > 0) {
+        return;
+      }
+    }
+
+    this.lastResolvedUrl = resolved;
+    this.lastHeadersKey = headersKey;
+    this.lastUseHeaderLoader = useHeader;
+
     this.loadSeq += 1;
     const seq = this.loadSeq;
     this.loaded = false;
     this.failed = false;
     this.headerPixelMap = null;
-    this.useHeaderLoader = false;
+    this.useHeaderLoader = useHeader;
 
-    const resolved = this.resolvedUrl();
-    if (resolved.length === 0 || !this.isHttpUrl(resolved)) {
+    if (!isHttp || !useHeader || headers === null) {
       return;
     }
 
-    const effSource = this.effectiveSourceId();
-    const headers = this.store.headersForImage(resolved, effSource);
-    if (headers === null || Object.keys(headers).length === 0) {
-      return;
-    }
-
-    this.useHeaderLoader = true;
-    const cacheKey = `${effSource}|${resolved}`;
+    const cacheKey = `${effSource}|${resolved}|${headersKey}`;
     const cached = HeaderImageLoader.getCached(cacheKey);
     if (cached !== null) {
       this.headerPixelMap = cached;

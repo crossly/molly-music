@@ -16,10 +16,6 @@ export struct SettingsPage {
   @Param isWide: boolean = false;
   @Param bottomInset: number = 140;
 
-  @Local showClearConfirm: boolean = false;
-  @Local showClearLocalConfirm: boolean = false;
-  @Local clearingLocal: boolean = false;
-  @Local showSignOutConfirm: boolean = false;
   @Local bridgeExpanded: boolean = false;
   @Local draftBridgeUrl: string = '';
   @Local draftBridgeToken: string = '';
@@ -198,29 +194,6 @@ export struct SettingsPage {
       return `${mb.toFixed(1)} MB`;
     }
     return `${(mb / 1024).toFixed(2)} GB`;
-  }
-
-  private hasActiveModal(): boolean {
-    return this.showClearConfirm || this.showClearLocalConfirm || this.showSignOutConfirm;
-  }
-
-  private dismissActiveModal(): void {
-    this.showClearConfirm = false;
-    this.showClearLocalConfirm = false;
-    this.showSignOutConfirm = false;
-  }
-
-  private confirmClearLocalMusic(): void {
-    if (this.clearingLocal) {
-      return;
-    }
-    this.clearingLocal = true;
-    this.store.clearLocalMusic().then(() => {
-      this.clearingLocal = false;
-      this.showClearLocalConfirm = false;
-    }).catch(() => {
-      this.clearingLocal = false;
-    });
   }
 
   private compactCacheLimitLabel(mb: number): string {
@@ -421,289 +394,6 @@ export struct SettingsPage {
       })
   }
 
-  @Builder
-  ActiveModalOverlay() {
-    if (this.showClearConfirm) {
-      Stack({ alignContent: Alignment.Center }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor(ThemeTokens.modalBackdropColor(this.store.isDark))
-          .onClick(() => {
-            this.showClearConfirm = false;
-          })
-
-        Column({ space: 14 }) {
-          Row({ space: 10 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.trash'))
-                .fontSize(18)
-                .fontColor([$r('app.color.accent_rose')])
-            }
-            .width(36)
-            .height(36)
-            .borderRadius(ThemeTokens.RADIUS_SM)
-            .backgroundColor(ThemeTokens.statusDangerBg(this.store.isDark))
-
-            Text(this.loc('清理歌曲缓存', 'Clear Song Cache'))
-              .fontSize(ThemeTokens.FONT_SECTION)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.text_primary'))
-              .layoutWeight(1)
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-
-          Text(this.loc(
-            `将清理 ${this.formatBytes(this.store.cacheSizeBytes)} 已缓存音频文件，歌单与收藏数据不受影响。`,
-            `This will free ${this.formatBytes(this.store.cacheSizeBytes)} of cached audio. Your playlists and favorites remain safe.`
-          ))
-            .fontSize(ThemeTokens.FONT_BODY)
-            .fontColor($r('app.color.text_secondary'))
-            .lineHeight(20)
-            .width('100%')
-
-          Row({ space: 10 }) {
-            Button({ type: ButtonType.Capsule }) {
-              Text(I18n.t('common.cancel'))
-                .fontSize(ThemeTokens.FONT_BODY)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.text_primary'))
-            }
-            .layoutWeight(1)
-            .height(42)
-            .backgroundColor(ThemeTokens.surfaceControlBg(this.store.isDark))
-            .border({ width: 0.6, color: ThemeTokens.glassBorderColor(this.store.isDark) })
-            .onClick(() => {
-              this.showClearConfirm = false;
-            })
-
-            Button({ type: ButtonType.Capsule }) {
-              Text(I18n.t('common.confirm'))
-                .fontSize(ThemeTokens.FONT_BODY)
-                .fontColor('#FFFFFF')
-                .fontWeight(600)
-            }
-            .layoutWeight(1)
-            .height(42)
-            .backgroundColor($r('app.color.accent_rose'))
-            .onClick(() => {
-              this.showClearConfirm = false;
-              this.store.clearSongCache();
-            })
-          }
-          .width('100%')
-          .margin({ top: 4 })
-        }
-        .width('86%')
-        .constraintSize({ maxWidth: 360, maxHeight: '78%' })
-        .padding(22)
-        .borderRadius(ThemeTokens.RADIUS_XL)
-        .backgroundColor(Color.Transparent)
-        .backgroundEffect(ThemeTokens.glassSurface(this.store.isDark))
-        .border({ width: 1, color: ThemeTokens.glassBorderColor(this.store.isDark) })
-        .shadow({
-          radius: 32,
-          color: ThemeTokens.glassShadowColor(this.store.isDark),
-          offsetX: 0,
-          offsetY: 12
-        })
-        .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
-      }
-      .width('100%')
-      .height('100%')
-      .transition(TransitionEffect.OPACITY)
-    } else if (this.showClearLocalConfirm) {
-      Stack({ alignContent: Alignment.Center }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor(ThemeTokens.modalBackdropColor(this.store.isDark))
-          .onClick(() => {
-            if (!this.clearingLocal) {
-              this.showClearLocalConfirm = false;
-            }
-          })
-
-        Column({ space: 14 }) {
-          Row({ space: 10 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.trash'))
-                .fontSize(18)
-                .fontColor([$r('app.color.accent_rose')])
-            }
-            .width(36)
-            .height(36)
-            .borderRadius(ThemeTokens.RADIUS_SM)
-            .backgroundColor(ThemeTokens.statusDangerBg(this.store.isDark))
-
-            Text(I18n.t('settings.clearLocal'))
-              .fontSize(ThemeTokens.FONT_SECTION)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.text_primary'))
-              .layoutWeight(1)
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-
-          Text(`${I18n.t('settings.clearLocalConfirm')}\n${this.loc(
-            `当前占用：${this.formatBytes(this.store.localStorageBytes)}`,
-            `Current usage: ${this.formatBytes(this.store.localStorageBytes)}`
-          )}`)
-            .fontSize(ThemeTokens.FONT_BODY)
-            .fontColor($r('app.color.text_secondary'))
-            .lineHeight(21)
-            .width('100%')
-
-          Row({ space: 10 }) {
-            Button({ type: ButtonType.Capsule }) {
-              Text(I18n.t('common.cancel'))
-                .fontSize(ThemeTokens.FONT_BODY)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.text_primary'))
-            }
-            .layoutWeight(1)
-            .height(42)
-            .backgroundColor(ThemeTokens.surfaceControlBg(this.store.isDark))
-            .border({ width: 0.6, color: ThemeTokens.glassBorderColor(this.store.isDark) })
-            .enabled(!this.clearingLocal)
-            .onClick(() => {
-              this.showClearLocalConfirm = false;
-            })
-
-            Button({ type: ButtonType.Capsule }) {
-              Row({ space: 6 }) {
-                if (this.clearingLocal) {
-                  LoadingProgress()
-                    .width(15)
-                    .height(15)
-                    .color('#FFFFFF')
-                }
-                Text(I18n.t('settings.clearLocal'))
-                  .fontSize(ThemeTokens.FONT_BODY)
-                  .fontColor('#FFFFFF')
-                  .fontWeight(600)
-              }
-            }
-            .layoutWeight(1)
-            .height(42)
-            .backgroundColor($r('app.color.accent_rose'))
-            .enabled(!this.clearingLocal)
-            .onClick(() => {
-              this.confirmClearLocalMusic();
-            })
-          }
-          .width('100%')
-          .margin({ top: 4 })
-        }
-        .width('86%')
-        .constraintSize({ maxWidth: 360, maxHeight: '78%' })
-        .padding(22)
-        .borderRadius(ThemeTokens.RADIUS_XL)
-        .backgroundColor(Color.Transparent)
-        .backgroundEffect(ThemeTokens.glassSurface(this.store.isDark))
-        .border({ width: 1, color: ThemeTokens.glassBorderColor(this.store.isDark) })
-        .shadow({
-          radius: 32,
-          color: ThemeTokens.glassShadowColor(this.store.isDark),
-          offsetX: 0,
-          offsetY: 12
-        })
-        .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
-      }
-      .width('100%')
-      .height('100%')
-      .transition(TransitionEffect.OPACITY)
-    } else if (this.showSignOutConfirm) {
-      Stack({ alignContent: Alignment.Center }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor(ThemeTokens.modalBackdropColor(this.store.isDark))
-          .onClick(() => {
-            this.showSignOutConfirm = false;
-          })
-
-        Column({ space: 14 }) {
-          Row({ space: 10 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.person_crop_circle_fill'))
-                .fontSize(18)
-                .fontColor([$r('app.color.accent_rose')])
-            }
-            .width(36)
-            .height(36)
-            .borderRadius(ThemeTokens.RADIUS_SM)
-            .backgroundColor(ThemeTokens.statusDangerBg(this.store.isDark))
-
-            Text(I18n.t('account.signOut'))
-              .fontSize(ThemeTokens.FONT_SECTION)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.text_primary'))
-              .layoutWeight(1)
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-
-          Text(I18n.t('account.signOutConfirm'))
-            .fontSize(ThemeTokens.FONT_BODY)
-            .fontColor($r('app.color.text_secondary'))
-            .lineHeight(21)
-            .width('100%')
-
-          Row({ space: 10 }) {
-            Button({ type: ButtonType.Capsule }) {
-              Text(I18n.t('common.cancel'))
-                .fontSize(ThemeTokens.FONT_BODY)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.text_primary'))
-            }
-            .layoutWeight(1)
-            .height(42)
-            .backgroundColor(ThemeTokens.surfaceControlBg(this.store.isDark))
-            .border({ width: 0.6, color: ThemeTokens.glassBorderColor(this.store.isDark) })
-            .onClick(() => {
-              this.showSignOutConfirm = false;
-            })
-
-            Button({ type: ButtonType.Capsule }) {
-              Text(I18n.t('account.signOut'))
-                .fontSize(ThemeTokens.FONT_BODY)
-                .fontColor('#FFFFFF')
-                .fontWeight(600)
-            }
-            .layoutWeight(1)
-            .height(42)
-            .backgroundColor($r('app.color.accent_rose'))
-            .onClick(() => {
-              this.showSignOutConfirm = false;
-              this.store.signOutActive();
-            })
-          }
-          .width('100%')
-          .margin({ top: 4 })
-        }
-        .width('86%')
-        .constraintSize({ maxWidth: 360, maxHeight: '78%' })
-        .padding(22)
-        .borderRadius(ThemeTokens.RADIUS_XL)
-        .backgroundColor(Color.Transparent)
-        .backgroundEffect(ThemeTokens.glassSurface(this.store.isDark))
-        .border({ width: 1, color: ThemeTokens.glassBorderColor(this.store.isDark) })
-        .shadow({
-          radius: 32,
-          color: ThemeTokens.glassShadowColor(this.store.isDark),
-          offsetX: 0,
-          offsetY: 12
-        })
-        .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
-      }
-      .width('100%')
-      .height('100%')
-      .transition(TransitionEffect.OPACITY)
-    }
-  }
-
   build() {
     Stack({ alignContent: Alignment.Center }) {
       Scroll() {
@@ -814,9 +504,16 @@ export struct SettingsPage {
                     .backgroundColor(ThemeTokens.statusDangerBg(this.store.isDark))
                     .border({ width: 0.6, color: ThemeTokens.statusDangerBorder(this.store.isDark) })
                     .onClick(() => {
-                      this.showClearConfirm = false;
-                      this.showClearLocalConfirm = false;
-                      this.showSignOutConfirm = true;
+                      this.store.openConfirmModal(
+                        I18n.t('account.signOut'),
+                        I18n.t('account.signOutConfirm'),
+                        I18n.t('account.signOut'),
+                        async () => {
+                          await this.store.signOutActive();
+                        },
+                        'signOut',
+                        true
+                      );
                     })
                   }
                 }
@@ -1455,9 +1152,19 @@ export struct SettingsPage {
                 .enabled(this.store.cacheSizeBytes > 0)
                 .onClick(() => {
                   if (this.store.cacheSizeBytes > 0) {
-                    this.showClearLocalConfirm = false;
-                    this.showSignOutConfirm = false;
-                    this.showClearConfirm = true;
+                    this.store.openConfirmModal(
+                      this.loc('清理歌曲缓存', 'Clear Song Cache'),
+                      this.loc(
+                        `将清理 ${this.formatBytes(this.store.cacheSizeBytes)} 已缓存音频文件，歌单与收藏数据不受影响。`,
+                        `This will free ${this.formatBytes(this.store.cacheSizeBytes)} of cached audio. Your playlists and favorites remain safe.`
+                      ),
+                      I18n.t('common.confirm'),
+                      () => {
+                        this.store.clearSongCache();
+                      },
+                      'trash',
+                      true
+                    );
                   }
                 })
 
@@ -1522,12 +1229,22 @@ export struct SettingsPage {
                       : $r('app.color.divider_subtle')
                   })
                   .opacity(this.store.localStorageBytes > 0 ? 1 : 0.45)
-                  .enabled(this.store.localStorageBytes > 0 && !this.clearingLocal)
+                  .enabled(this.store.localStorageBytes > 0)
                   .onClick(() => {
                     if (this.store.localStorageBytes > 0) {
-                      this.showClearConfirm = false;
-                      this.showSignOutConfirm = false;
-                      this.showClearLocalConfirm = true;
+                      this.store.openConfirmModal(
+                        I18n.t('settings.clearLocal'),
+                        `${I18n.t('settings.clearLocalConfirm')}\n${this.loc(
+                          `当前占用：${this.formatBytes(this.store.localStorageBytes)}`,
+                          `Current usage: ${this.formatBytes(this.store.localStorageBytes)}`
+                        )}`,
+                        I18n.t('settings.clearLocal'),
+                        async () => {
+                          await this.store.clearLocalMusic();
+                        },
+                        'trash',
+                        true
+                      );
                     }
                   })
                 }
@@ -1577,20 +1294,5 @@ export struct SettingsPage {
     }
     .width('100%')
     .height('100%')
-    .bindContentCover(this.hasActiveModal(), this.ActiveModalOverlay(), {
-      modalTransition: ModalTransition.NONE,
-      backgroundColor: Color.Transparent,
-      onWillDismiss: (action: DismissContentCoverAction) => {
-        if (!this.clearingLocal) {
-          this.dismissActiveModal();
-          action.dismiss();
-        }
-      },
-      onDisappear: () => {
-        if (!this.clearingLocal) {
-          this.dismissActiveModal();
-        }
-      }
-    })
   }
 }

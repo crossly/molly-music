@@ -1920,23 +1920,12 @@ export struct DetailPages {
       .width('100%')
       .height('100%')
       .backgroundColor($r('app.color.surface_page'))
+
+      if (this.hasActiveModal()) {
+        this.ActiveModalOverlay()
+      }
     }
     .width('100%')
     .height('100%')
-    .bindContentCover(this.hasActiveModal(), this.ActiveModalOverlay(), {
-      modalTransition: ModalTransition.NONE,
-      backgroundColor: Color.Transparent,
-      onWillDismiss: (action: DismissContentCoverAction) => {
-        if (!this.actionBusy) {
-          this.dismissActiveModal();
-          action.dismiss();
-        }
-      },
-      onDisappear: () => {
-        if (!this.actionBusy) {
-          this.dismissActiveModal();
-        }
-      }
-    })
   }
 }

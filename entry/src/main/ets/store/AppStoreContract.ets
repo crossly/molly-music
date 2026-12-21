@@ -65,3 +65,15 @@ export interface InstallConfirmState {
   installing: boolean;
   error: string;
 }
+
+export interface ConfirmModalState {
+  visible: boolean;
+  title: string;
+  message: string;
+  confirmLabel: string;
+  cancelLabel: string;
+  icon: 'trash' | 'signOut' | 'warning';
+  destructive: boolean;
+  busy: boolean;
+  onConfirm: (() => Promise<void> | void) | null;
+}

@@ -1,5 +1,6 @@
 import { common, Want } from '@kit.AbilityKit';
 import {
+  Account,
   CommunityPlugin,
   PluginSettingDef,
   PluginSettingOption,
@@ -194,8 +195,11 @@ struct InstalledPluginRow {
     return src !== null && src.can('signOut');
   }
 
-  private isSignedInActive(): boolean {
-    return this.isActive() && this.store.account !== null;
+  private pluginAccount(): Account | null {
+    if (!this.info.enabled) {
+      return null;
+    }
+    return this.store.accountForSource(this.info.id);
   }
 
   private hasExpandableDetails(): boolean {
@@ -210,7 +214,12 @@ struct InstalledPluginRow {
 
   private hasActionStrip(): boolean {
     const showSwitch = this.info.enabled && !this.isActive();
-    return showSwitch || this.canSignIn() || this.hasExpandableDetails() || this.hasUpdate() || this.canRemove();
+    return showSwitch ||
+      this.pluginAccount() !== null ||
+      this.canSignIn() ||
+      this.hasExpandableDetails() ||
+      this.hasUpdate() ||
+      this.canRemove();
   }
 
   private triggerUpdate(): void {
@@ -370,14 +379,16 @@ struct InstalledPluginRow {
   @Builder
   AccountActionMenu() {
     Menu() {
-      if (this.store.account !== null) {
-        MenuItem({ content: this.store.account.name })
+      if (this.pluginAccount() !== null) {
+        MenuItem({ content: this.pluginAccount()!.name })
           .enabled(false)
       }
-      MenuItem({ content: this.isZh() ? '重新登录' : 'Re-sign In' })
-        .onClick(() => {
-          this.store.startSignIn(this.info.id);
-        })
+      if (this.canSignIn()) {
+        MenuItem({ content: this.isZh() ? '重新登录' : 'Re-sign In' })
+          .onClick(() => {
+            this.store.startSignIn(this.info.id);
+          })
+      }
       if (this.canSignOut()) {
         MenuItem({ content: I18n.t('account.signOut') })
           .contentFontColor($r('app.color.accent_rose'))
@@ -528,49 +539,47 @@ struct InstalledPluginRow {
               })
             }
 
-            // Direct 1-tap Auth pill
-            if (this.canSignIn()) {
-              if (this.isSignedInActive()) {
+            // Direct 1-tap Auth pill (tracks signed-in state per plugin across switches)
+            if (this.pluginAccount() !== null) {
+              Row({ space: 4 }) {
+                SymbolGlyph($r('sys.symbol.person_crop_circle_fill'))
+                  .fontSize(13)
+                  .fontColor([ThemeTokens.statusSuccessText(this.store.isDark)])
+                Text(`${this.isZh() ? '已登录' : 'Signed in'} · ${this.pluginAccount()!.name}`)
+                  .fontSize(ThemeTokens.FONT_CAPTION)
+                  .fontWeight(600)
+                  .fontColor(ThemeTokens.statusSuccessText(this.store.isDark))
+                  .maxLines(1)
+                  .constraintSize({ maxWidth: 150 })
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .height(28)
+              .padding({ left: 9, right: 10 })
+              .borderRadius(ThemeTokens.RADIUS_PILL)
+              .backgroundColor(ThemeTokens.statusSuccessBg(this.store.isDark))
+              .border({ width: 0.6, color: ThemeTokens.statusSuccessBorder(this.store.isDark) })
+              .margin({ right: 6, top: 2, bottom: 2 })
+              .bindMenu(this.AccountActionMenu)
+            } else if (this.canSignIn()) {
+              Button({ type: ButtonType.Capsule }) {
                 Row({ space: 4 }) {
-                  SymbolGlyph($r('sys.symbol.person_crop_circle_fill'))
-                    .fontSize(13)
-                    .fontColor([ThemeTokens.statusSuccessText(this.store.isDark)])
-                  Text(`${this.isZh() ? '已登录' : 'Signed in'} · ${this.store.account!.name}`)
+                  SymbolGlyph($r('sys.symbol.person'))
+                    .fontSize(12)
+                    .fontColor([$r('app.color.accent_jasmine')])
+                  Text(I18n.t('account.signIn'))
                     .fontSize(ThemeTokens.FONT_CAPTION)
                     .fontWeight(600)
-                    .fontColor(ThemeTokens.statusSuccessText(this.store.isDark))
-                    .maxLines(1)
-                    .constraintSize({ maxWidth: 150 })
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .fontColor($r('app.color.accent_jasmine'))
                 }
-                .height(28)
-                .padding({ left: 9, right: 10 })
-                .borderRadius(ThemeTokens.RADIUS_PILL)
-                .backgroundColor(ThemeTokens.statusSuccessBg(this.store.isDark))
-                .border({ width: 0.6, color: ThemeTokens.statusSuccessBorder(this.store.isDark) })
-                .margin({ right: 6, top: 2, bottom: 2 })
-                .bindMenu(this.AccountActionMenu)
-              } else {
-                Button({ type: ButtonType.Capsule }) {
-                  Row({ space: 4 }) {
-                    SymbolGlyph($r('sys.symbol.person'))
-                      .fontSize(12)
-                      .fontColor([$r('app.color.accent_jasmine')])
-                    Text(I18n.t('account.signIn'))
-                      .fontSize(ThemeTokens.FONT_CAPTION)
-                      .fontWeight(600)
-                      .fontColor($r('app.color.accent_jasmine'))
-                  }
-                  .padding({ left: 10, right: 11, top: 4, bottom: 4 })
-                }
-                .height(28)
-                .backgroundColor($r('app.color.accent_jasmine_soft'))
-                .border({ width: 0.8, color: ThemeTokens.accentBorderColor(this.store.isDark) })
-                .margin({ right: 6, top: 2, bottom: 2 })
-                .onClick(() => {
-                  this.store.startSignIn(this.info.id);
-                })
+                .padding({ left: 10, right: 11, top: 4, bottom: 4 })
               }
+              .height(28)
+              .backgroundColor($r('app.color.accent_jasmine_soft'))
+              .border({ width: 0.8, color: ThemeTokens.accentBorderColor(this.store.isDark) })
+              .margin({ right: 6, top: 2, bottom: 2 })
+              .onClick(() => {
+                this.store.startSignIn(this.info.id);
+              })
             }
 
             // Config / Permissions disclosure pill
@@ -973,12 +982,10 @@ export struct PluginsTab {
   @Local segment: 'installed' | 'community' = 'installed';
   @Local repoInput: string = '';
   @Local showRepoBar: boolean = false;
+  @Local addMenuOpen: boolean = false;
   @Local showLogs: boolean = false;
   @Local checkingUpdates: boolean = false;
   @Local installingRepo: string = '';
-  @Local removeTarget: SourceInfo | null = null;
-  @Local removing: boolean = false;
-  @Local signOutTarget: SourceInfo | null = null;
 
   // Community state
   @Local communityQuery: string = '';
@@ -993,7 +1000,14 @@ export struct PluginsTab {
   private communitySerial: number = 0;
   private store: AppStore = AppStore.instance();
 
+  aboutToAppear(): void {
+    this.store.refreshAllPluginAccounts().catch(() => {
+      // Non-blocking account badge refresh
+    });
+  }
+
   aboutToDisappear(): void {
+    this.addMenuOpen = false;
     if (this.searchTimer !== -1) {
       clearTimeout(this.searchTimer);
       this.searchTimer = -1;
@@ -1004,19 +1018,57 @@ export struct PluginsTab {
     return this.store.language === 'zh-CN';
   }
 
-  private confirmRemovePlugin(): void {
-    const target = this.removeTarget;
-    if (!target || this.removing) {
+  private animateUI(fn: () => void): void {
+    try {
+      this.getUIContext().animateTo({
+        duration: this.store.settings.reduceMotion ? 80 : MotionTokens.DURATION_FAST,
+        curve: MotionTokens.snappyCurve(this.store.settings.reduceMotion),
+        expectedFrameRateRange: { min: 60, max: 120, expected: 120 }
+      }, fn);
+    } catch (_e) {
+      fn();
+    }
+  }
+
+  private toggleAddMenu(): void {
+    this.animateUI(() => {
+      this.addMenuOpen = !this.addMenuOpen;
+    });
+  }
+
+  private closeAddMenu(): void {
+    if (!this.addMenuOpen) {
       return;
     }
-    this.removing = true;
-    this.store.removePlugin(target.id).then(() => {
-      this.removing = false;
-      this.removeTarget = null;
-    }).catch(() => {
-      this.removing = false;
-      this.removeTarget = null;
+    this.animateUI(() => {
+      this.addMenuOpen = false;
     });
+  }
+
+  private requestRemovePlugin(target: SourceInfo): void {
+    this.store.openConfirmModal(
+      `${I18n.t('plugins.remove')} · ${target.name}`,
+      I18n.t('plugins.removeConfirm'),
+      I18n.t('plugins.remove'),
+      async () => {
+        await this.store.removePlugin(target.id);
+      },
+      'trash',
+      true
+    );
+  }
+
+  private requestSignOutPlugin(target: SourceInfo): void {
+    this.store.openConfirmModal(
+      `${I18n.t('account.signOut')} · ${target.name}`,
+      I18n.t('account.signOutConfirm'),
+      I18n.t('account.signOut'),
+      async () => {
+        await this.store.signOutPlugin(target.id);
+      },
+      'signOut',
+      true
+    );
   }
 
   private triggerCheckUpdates(): void {
@@ -1024,7 +1076,10 @@ export struct PluginsTab {
       return;
     }
     this.checkingUpdates = true;
-    this.store.checkPluginUpdates().then(() => {
+    Promise.all([
+      this.store.checkPluginUpdates(),
+      this.store.refreshAllPluginAccounts()
+    ]).then(() => {
       this.checkingUpdates = false;
       this.store.showToast(this.isZh() ? '已检查插件更新' : 'Plugin updates checked');
     }).catch(() => {
@@ -1127,229 +1182,86 @@ export struct PluginsTab {
     return `${hh}:${mm}:${ss}`;
   }
 
-  private hasActiveModal(): boolean {
-    return this.removeTarget !== null || this.signOutTarget !== null;
-  }
-
-  private dismissActiveModal(): void {
-    this.removeTarget = null;
-    this.signOutTarget = null;
+  @Builder
+  AddPluginMenuItem(icon: Resource, label: string, onSelect: () => void) {
+    Row({ space: 10 }) {
+      SymbolGlyph(icon)
+        .fontSize(15)
+        .fontColor([$r('app.color.text_primary')])
+      Text(label)
+        .fontSize(ThemeTokens.FONT_BODY)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .borderRadius(ThemeTokens.RADIUS_SM)
+    .onClick(() => {
+      this.addMenuOpen = false;
+      onSelect();
+    })
   }
 
   @Builder
-  AddPluginMenuBuilder() {
-    Menu() {
-      MenuItem({ content: this.isZh() ? '从 GitHub 仓库安装' : 'Install from GitHub Repo' })
-        .onClick(() => {
-          MotionTokens.animateSnappy(this.store.settings.reduceMotion, () => {
-            this.segment = 'installed';
-            this.showRepoBar = true;
-          });
-        })
-      MenuItem({ content: this.isZh() ? '导入本地 ZIP 插件' : 'Import Local ZIP Plugin' })
-        .onClick(() => {
-          this.store.startInstallLocalZip();
-        })
-      MenuItem({ content: this.isZh() ? '检查插件更新' : 'Check Plugin Updates' })
-        .onClick(() => {
-          this.triggerCheckUpdates();
-        })
-    }
-  }
+  AddPluginPopoverOverlay() {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#12000000')
+        .onClick(() => this.closeAddMenu())
 
-  @Builder
-  ActiveModalOverlay() {
-    if (this.removeTarget !== null) {
-      Stack({ alignContent: Alignment.Center }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor(ThemeTokens.modalBackdropColor(this.store.isDark))
-          .onClick(() => {
-            if (!this.removing) {
-              this.removeTarget = null;
-            }
-          })
-
-        Column({ space: 14 }) {
-          Row({ space: 10 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.trash'))
-                .fontSize(18)
-                .fontColor([$r('app.color.accent_rose')])
-            }
-            .width(36)
-            .height(36)
-            .borderRadius(ThemeTokens.RADIUS_SM)
-            .backgroundColor(ThemeTokens.statusDangerBg(this.store.isDark))
-
-            Text(`${I18n.t('plugins.remove')} · ${this.removeTarget!.name}`)
-              .fontSize(ThemeTokens.FONT_SECTION)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.text_primary'))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
+      Column({ space: 2 }) {
+        this.AddPluginMenuItem(
+          $r('sys.symbol.link'),
+          this.isZh() ? '从 GitHub 仓库安装' : 'Install from GitHub Repo',
+          () => {
+            this.animateUI(() => {
+              this.segment = 'installed';
+              this.showRepoBar = true;
+            });
           }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-
-          Text(I18n.t('plugins.removeConfirm'))
-            .fontSize(ThemeTokens.FONT_BODY)
-            .fontColor($r('app.color.text_secondary'))
-            .lineHeight(21)
-            .width('100%')
-
-          Row({ space: 10 }) {
-            Button({ type: ButtonType.Capsule }) {
-              Text(I18n.t('common.cancel'))
-                .fontSize(ThemeTokens.FONT_BODY)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.text_primary'))
-            }
-            .layoutWeight(1)
-            .height(42)
-            .backgroundColor(ThemeTokens.surfaceControlBg(this.store.isDark))
-            .border({ width: 0.6, color: ThemeTokens.glassBorderColor(this.store.isDark) })
-            .enabled(!this.removing)
-            .onClick(() => {
-              this.removeTarget = null;
-            })
-
-            Button({ type: ButtonType.Capsule }) {
-              Row({ space: 6 }) {
-                if (this.removing) {
-                  LoadingProgress()
-                    .width(15)
-                    .height(15)
-                    .color('#FFFFFF')
-                }
-                Text(I18n.t('plugins.remove'))
-                  .fontSize(ThemeTokens.FONT_BODY)
-                  .fontColor('#FFFFFF')
-                  .fontWeight(600)
-              }
-            }
-            .layoutWeight(1)
-            .height(42)
-            .backgroundColor($r('app.color.accent_rose'))
-            .enabled(!this.removing)
-            .onClick(() => {
-              this.confirmRemovePlugin();
-            })
+        )
+        Divider().color($r('app.color.divider_subtle')).margin({ left: 38, right: 10 })
+        this.AddPluginMenuItem(
+          $r('sys.symbol.folder'),
+          this.isZh() ? '导入本地 ZIP 插件' : 'Import Local ZIP Plugin',
+          () => {
+            this.store.startInstallLocalZip();
           }
-          .width('100%')
-          .margin({ top: 4 })
-        }
-        .width('86%')
-        .constraintSize({ maxWidth: 380, maxHeight: '78%' })
-        .padding(22)
-        .borderRadius(ThemeTokens.RADIUS_XL)
-        .backgroundColor(Color.Transparent)
-        .backgroundEffect(ThemeTokens.glassSurface(this.store.isDark))
-        .border({ width: 1, color: ThemeTokens.glassBorderColor(this.store.isDark) })
-        .shadow({
-          radius: 32,
-          color: ThemeTokens.glassShadowColor(this.store.isDark),
-          offsetX: 0,
-          offsetY: 12
-        })
-        .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
+        )
+        Divider().color($r('app.color.divider_subtle')).margin({ left: 38, right: 10 })
+        this.AddPluginMenuItem(
+          $r('sys.symbol.arrow_clockwise'),
+          this.isZh() ? '检查插件更新' : 'Check Plugin Updates',
+          () => {
+            this.triggerCheckUpdates();
+          }
+        )
       }
-      .width('100%')
-      .height('100%')
-      .transition(TransitionEffect.OPACITY)
-    } else if (this.signOutTarget !== null) {
-      Stack({ alignContent: Alignment.Center }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor(ThemeTokens.modalBackdropColor(this.store.isDark))
-          .onClick(() => {
-            this.signOutTarget = null;
-          })
-
-        Column({ space: 14 }) {
-          Row({ space: 10 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.person_crop_circle_fill'))
-                .fontSize(18)
-                .fontColor([$r('app.color.accent_rose')])
-            }
-            .width(36)
-            .height(36)
-            .borderRadius(ThemeTokens.RADIUS_SM)
-            .backgroundColor(ThemeTokens.statusDangerBg(this.store.isDark))
-
-            Text(`${I18n.t('account.signOut')} · ${this.signOutTarget!.name}`)
-              .fontSize(ThemeTokens.FONT_SECTION)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.text_primary'))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-
-          Text(I18n.t('account.signOutConfirm'))
-            .fontSize(ThemeTokens.FONT_BODY)
-            .fontColor($r('app.color.text_secondary'))
-            .lineHeight(21)
-            .width('100%')
-
-          Row({ space: 10 }) {
-            Button({ type: ButtonType.Capsule }) {
-              Text(I18n.t('common.cancel'))
-                .fontSize(ThemeTokens.FONT_BODY)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.text_primary'))
-            }
-            .layoutWeight(1)
-            .height(42)
-            .backgroundColor(ThemeTokens.surfaceControlBg(this.store.isDark))
-            .border({ width: 0.6, color: ThemeTokens.glassBorderColor(this.store.isDark) })
-            .onClick(() => {
-              this.signOutTarget = null;
-            })
-
-            Button({ type: ButtonType.Capsule }) {
-              Text(I18n.t('account.signOut'))
-                .fontSize(ThemeTokens.FONT_BODY)
-                .fontColor('#FFFFFF')
-                .fontWeight(600)
-            }
-            .layoutWeight(1)
-            .height(42)
-            .backgroundColor($r('app.color.accent_rose'))
-            .onClick(() => {
-              const targetId = this.signOutTarget!.id;
-              this.signOutTarget = null;
-              this.store.signOutPlugin(targetId);
-            })
-          }
-          .width('100%')
-          .margin({ top: 4 })
-        }
-        .width('86%')
-        .constraintSize({ maxWidth: 380, maxHeight: '78%' })
-        .padding(22)
-        .borderRadius(ThemeTokens.RADIUS_XL)
-        .backgroundColor(Color.Transparent)
-        .backgroundEffect(ThemeTokens.glassSurface(this.store.isDark))
-        .border({ width: 1, color: ThemeTokens.glassBorderColor(this.store.isDark) })
-        .shadow({
-          radius: 32,
-          color: ThemeTokens.glassShadowColor(this.store.isDark),
-          offsetX: 0,
-          offsetY: 12
-        })
-        .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
-      }
-      .width('100%')
-      .height('100%')
-      .transition(TransitionEffect.OPACITY)
+      .width(226)
+      .padding(6)
+      .margin({
+        top: ThemeTokens.PAGE_PADDING_TOP + 46,
+        right: this.isWide ? ThemeTokens.PAGE_PADDING_H_WIDE : ThemeTokens.PAGE_PADDING_H
+      })
+      .borderRadius(ThemeTokens.RADIUS_LG)
+      .backgroundColor(this.store.isDark ? '#F022222A' : '#F6FFFFFF')
+      .border({ width: 0.9, color: ThemeTokens.glassBorderColor(this.store.isDark) })
+      .shadow({
+        radius: 26,
+        color: ThemeTokens.glassShadowColor(this.store.isDark),
+        offsetX: 0,
+        offsetY: 10
+      })
+      .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
     }
+    .width('100%')
+    .height('100%')
+    .transition(TransitionEffect.OPACITY)
   }
 
   build() {
@@ -1373,24 +1285,33 @@ export struct PluginsTab {
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
 
-            // Liquid Glass '+' Add Plugin Menu Button
+            // Liquid Glass '+' Add Plugin Popover Button (in-tree overlay avoids ArkUI bindMenu subwindow freezes)
             Button({ type: ButtonType.Circle }) {
-              SymbolGlyph($r('sys.symbol.plus'))
-                .fontSize(16)
-                .fontColor([$r('app.color.text_primary')])
+              SymbolGlyph(this.addMenuOpen ? $r('sys.symbol.xmark') : $r('sys.symbol.plus'))
+                .fontSize(this.addMenuOpen ? 14 : 16)
+                .fontColor([this.addMenuOpen
+                  ? $r('app.color.accent_jasmine')
+                  : $r('app.color.text_primary')])
             }
             .width(38)
             .height(38)
             .backgroundColor(Color.Transparent)
             .backgroundEffect(ThemeTokens.glassPill(this.store.isDark))
-            .border({ width: 0.9, color: ThemeTokens.glassBorderColor(this.store.isDark) })
+            .border({
+              width: 0.9,
+              color: this.addMenuOpen
+                ? ThemeTokens.accentBorderColor(this.store.isDark)
+                : ThemeTokens.glassBorderColor(this.store.isDark)
+            })
             .shadow({
               radius: 14,
               color: ThemeTokens.glassShadowColor(this.store.isDark),
               offsetX: 0,
               offsetY: 4
             })
-            .bindMenu(this.AddPluginMenuBuilder)
+            .onClick(() => {
+              this.toggleAddMenu();
+            })
 
             // Liquid Glass Refresh Button
             Button({ type: ButtonType.Circle }) {
@@ -1577,12 +1498,10 @@ export struct PluginsTab {
                   InstalledPluginRow({
                     info: src,
                     onRequestRemove: (target: SourceInfo) => {
-                      this.signOutTarget = null;
-                      this.removeTarget = target;
+                      this.requestRemovePlugin(target);
                     },
                     onRequestSignOut: (target: SourceInfo) => {
-                      this.removeTarget = null;
-                      this.signOutTarget = target;
+                      this.requestSignOutPlugin(target);
                     }
                   })
                 }
@@ -1843,6 +1762,7 @@ export struct PluginsTab {
                     Row({ space: 12 }) {
                       CoverArt({
                         url: item.avatarUrl,
+                        skipPluginHeaders: true,
                         artSize: 48,
                         radius: ThemeTokens.RADIUS_SM,
                         fallbackSeed: item.repo,
@@ -2030,23 +1950,12 @@ export struct PluginsTab {
           this.loadCommunity(false);
         }
       })
+
+      if (this.addMenuOpen) {
+        this.AddPluginPopoverOverlay()
+      }
     }
     .width('100%')
     .height('100%')
-    .bindContentCover(this.hasActiveModal(), this.ActiveModalOverlay(), {
-      modalTransition: ModalTransition.NONE,
-      backgroundColor: Color.Transparent,
-      onWillDismiss: (action: DismissContentCoverAction) => {
-        if (!this.removing) {
-          this.dismissActiveModal();
-          action.dismiss();
-        }
-      },
-      onDisappear: () => {
-        if (!this.removing) {
-          this.dismissActiveModal();
-        }
-      }
-    })
   }
 }

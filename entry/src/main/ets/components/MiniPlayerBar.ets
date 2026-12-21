@@ -336,7 +336,17 @@ export struct MiniPlayerBar {
     )
     .onClick(() => {
       if (this.store.currentTrack) {
-        this.store.openNowPlaying();
+        try {
+          this.getUIContext().animateTo({
+            duration: this.store.settings.reduceMotion ? 80 : 320,
+            curve: Curve.FastOutSlowIn,
+            expectedFrameRateRange: { min: 60, max: 120, expected: 120 }
+          }, () => {
+            this.store.openNowPlaying();
+          });
+        } catch (_e) {
+          this.store.openNowPlaying();
+        }
       }
     })
   }

@@ -678,3 +678,134 @@ export struct InstallConfirmDialog {
     }
   }
 }
+
+/**
+ * Unified root-level Liquid-Glass confirmation modal (replaces bindContentCover
+ * to prevent HarmonyOS ArkUI ModalPage ghost overlays that freeze touches).
+ */
+@ComponentV2
+export struct AppConfirmDialog {
+  private store: AppStore = AppStore.instance();
+
+  private iconResource(): Resource {
+    if (this.store.confirmModal.icon === 'signOut') {
+      return $r('sys.symbol.person_crop_circle_fill');
+    }
+    if (this.store.confirmModal.icon === 'warning') {
+      return $r('sys.symbol.exclamationmark_triangle');
+    }
+    return $r('sys.symbol.trash');
+  }
+
+  build() {
+    if (this.store.confirmModal.visible) {
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(ThemeTokens.modalBackdropColor(this.store.isDark))
+          .onClick(() => {
+            if (!this.store.confirmModal.busy) {
+              this.store.dismissConfirmModal();
+            }
+          })
+
+        Column({ space: 14 }) {
+          Row({ space: 10 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph(this.iconResource())
+                .fontSize(18)
+                .fontColor([this.store.confirmModal.destructive
+                  ? $r('app.color.accent_rose')
+                  : $r('app.color.accent_jasmine')])
+            }
+            .width(36)
+            .height(36)
+            .borderRadius(ThemeTokens.RADIUS_SM)
+            .backgroundColor(this.store.confirmModal.destructive
+              ? ThemeTokens.statusDangerBg(this.store.isDark)
+              : $r('app.color.accent_jasmine_soft'))
+
+            Text(this.store.confirmModal.title)
+              .fontSize(ThemeTokens.FONT_SECTION)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.text_primary'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          if (this.store.confirmModal.message.length > 0) {
+            Text(this.store.confirmModal.message)
+              .fontSize(ThemeTokens.FONT_BODY)
+              .fontColor($r('app.color.text_secondary'))
+              .lineHeight(21)
+              .width('100%')
+          }
+
+          Row({ space: 10 }) {
+            Button({ type: ButtonType.Capsule }) {
+              Text(this.store.confirmModal.cancelLabel || I18n.t('common.cancel'))
+                .fontSize(ThemeTokens.FONT_BODY)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_primary'))
+            }
+            .layoutWeight(1)
+            .height(42)
+            .backgroundColor(ThemeTokens.surfaceControlBg(this.store.isDark))
+            .border({ width: 0.6, color: ThemeTokens.glassBorderColor(this.store.isDark) })
+            .enabled(!this.store.confirmModal.busy)
+            .onClick(() => {
+              this.store.dismissConfirmModal();
+            })
+
+            Button({ type: ButtonType.Capsule }) {
+              Row({ space: 6 }) {
+                if (this.store.confirmModal.busy) {
+                  LoadingProgress()
+                    .width(15)
+                    .height(15)
+                    .color('#FFFFFF')
+                }
+                Text(this.store.confirmModal.confirmLabel)
+                  .fontSize(ThemeTokens.FONT_BODY)
+                  .fontColor('#FFFFFF')
+                  .fontWeight(600)
+              }
+            }
+            .layoutWeight(1)
+            .height(42)
+            .backgroundColor(this.store.confirmModal.destructive
+              ? $r('app.color.accent_rose')
+              : $r('app.color.accent_jasmine'))
+            .enabled(!this.store.confirmModal.busy)
+            .onClick(() => {
+              this.store.acceptConfirmModal();
+            })
+          }
+          .width('100%')
+          .margin({ top: 4 })
+        }
+        .width('86%')
+        .constraintSize({ maxWidth: 380, maxHeight: '78%' })
+        .padding(22)
+        .borderRadius(ThemeTokens.RADIUS_XL)
+        .backgroundColor(Color.Transparent)
+        .backgroundEffect(ThemeTokens.glassSurface(this.store.isDark))
+        .border({ width: 1, color: ThemeTokens.glassBorderColor(this.store.isDark) })
+        .shadow({
+          radius: 32,
+          color: ThemeTokens.glassShadowColor(this.store.isDark),
+          offsetX: 0,
+          offsetY: 12
+        })
+        .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
+      }
+      .width('100%')
+      .height('100%')
+      .transition(TransitionEffect.OPACITY)
+    }
+  }
+}

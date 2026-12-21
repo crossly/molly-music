@@ -9,7 +9,7 @@ import { SideNavEdge, WindowInsets } from '../components/WindowInsets';
 import { CoverArt } from '../components/CoverArt';
 import { MiniPlayerBar } from '../components/MiniPlayerBar';
 import { NowPlayingSheet } from '../components/NowPlayingSheet';
-import { InstallConfirmDialog, SignInDialog } from '../components/SignInDialog';
+import { AppConfirmDialog, InstallConfirmDialog, SignInDialog } from '../components/SignInDialog';
 import { WebSignInSheet } from '../components/WebSignInSheet';
 import { HomeTab } from './HomeTab';
 import { SearchTab } from './SearchTab';
@@ -176,8 +176,24 @@ struct Index {
       }
       return true;
     }
+    if (this.store.confirmModal.visible) {
+      if (!this.store.confirmModal.busy) {
+        this.store.dismissConfirmModal();
+      }
+      return true;
+    }
     if (this.store.nowPlayingOpen) {
-      this.store.closeNowPlaying();
+      try {
+        this.getUIContext().animateTo({
+          duration: this.store.settings.reduceMotion ? 80 : MotionTokens.DURATION_STANDARD,
+          curve: Curve.FastOutSlowIn,
+          expectedFrameRateRange: { min: 60, max: 120, expected: 120 }
+        }, () => {
+          this.store.closeNowPlaying();
+        });
+      } catch (_e) {
+        this.store.closeNowPlaying();
+      }
       return true;
     }
     if (this.drawerOverlayOpen) {
@@ -1049,15 +1065,26 @@ struct Index {
         .transition(TransitionEffect.OPACITY)
       }
 
-      // 3. Full-Screen Immersive Now Playing Overlay (Single-Column Phone/Pura X Portrait or Duo Dual-Pane Foldable/Landscape)
+      // 3. Full-Screen Immersive Now Playing Overlay (with separate pure-color dimming scrim so blur never turns gray on dismiss)
+      if (this.store.nowPlayingOpen) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor('#5C000000')
+          .hitTestBehavior(HitTestMode.None)
+          .transition(TransitionEffect.OPACITY)
+      }
       NowPlayingSheet()
 
-      // 4. Native Sign-In QR Modal & Plugin Install Confirmation Modal (lazy-mounted on demand)
+      // 4. Native Sign-In QR Modal, Plugin Install Confirmation & Unified Confirm Modal (lazy-mounted on demand)
       if (this.store.signInModal.visible) {
         SignInDialog()
       }
       if (this.store.installModal.visible && this.store.installModal.pending !== null) {
         InstallConfirmDialog()
+      }
+      if (this.store.confirmModal.visible) {
+        AppConfirmDialog()
       }
 
       // 5. Ephemeral Incognito ArkWeb Modal strictly for host.webSignIn (lazy-mounted to avoid cold-start Chromium init)
