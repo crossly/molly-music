@@ -130,6 +130,7 @@ interface WebSignInPayload {
   cookiesOf?: string;
   until?: string[];
   userAgent?: string;
+  redirectPrefix?: string;
 }
 
 interface FetchBridgeResult {
@@ -164,6 +165,8 @@ interface StorageGetReply {
 
 interface CookieReply {
   cookie: string;
+  redirectUrl?: string;
+  url?: string;
 }
 
 interface SpawnVirtualPayload {
@@ -1399,17 +1402,41 @@ export class PluginVM {
         if (!url.startsWith('http://') && !url.startsWith('https://')) {
           return hostErrorJson('webSignIn only allows http/https URLs', 'unavailable');
         }
+        const urlHost = extractHostname(url);
+        if (urlHost.length === 0 || !networkAllowsHost(this.manifest.permissions.network, urlHost)) {
+          return hostErrorJson(
+            `Plugin "${this.manifest.id}" is not allowed to webSignIn for host "${urlHost}"`,
+            'unavailable'
+          );
+        }
+        const rawRedirectPrefix = (p.redirectPrefix ?? '').trim();
+        if (rawRedirectPrefix.length > 0) {
+          const lowerPrefix = rawRedirectPrefix.toLowerCase();
+          const hasValidScheme = /^[a-z][a-z0-9+.-]*:\/\//.test(lowerPrefix);
+          const isForbiddenScheme =
+            lowerPrefix.startsWith('javascript:') ||
+            lowerPrefix.startsWith('data:') ||
+            lowerPrefix.startsWith('file:') ||
+            lowerPrefix.startsWith('about:') ||
+            lowerPrefix.startsWith('blob:') ||
+            lowerPrefix.startsWith('vbscript:');
+          if (!hasValidScheme || isForbiddenScheme || rawRedirectPrefix.length > 512) {
+            return hostErrorJson('Invalid webSignIn redirectPrefix', 'unavailable');
+          }
+        }
         const rawCookiesOf = (p.cookiesOf ?? '').trim();
         let effectiveCookiesOf = rawCookiesOf.length > 0 ? rawCookiesOf : url;
         if (!effectiveCookiesOf.startsWith('http://') && !effectiveCookiesOf.startsWith('https://')) {
           effectiveCookiesOf = `https://${effectiveCookiesOf}`;
         }
-        const permHost = extractHostname(effectiveCookiesOf);
-        if (permHost.length === 0 || !networkAllowsHost(this.manifest.permissions.network, permHost)) {
-          return hostErrorJson(
-            `Plugin "${this.manifest.id}" is not allowed to webSignIn for host "${permHost}"`,
-            'unavailable'
-          );
+        if (rawRedirectPrefix.length === 0) {
+          const permHost = extractHostname(effectiveCookiesOf);
+          if (permHost.length === 0 || !networkAllowsHost(this.manifest.permissions.network, permHost)) {
+            return hostErrorJson(
+              `Plugin "${this.manifest.id}" is not allowed to webSignIn for host "${permHost}"`,
+              'unavailable'
+            );
+          }
         }
         const cleanUntil: string[] = [];
         if (Array.isArray(p.until)) {
@@ -1424,13 +1451,35 @@ export class PluginVM {
           url,
           cookiesOf: effectiveCookiesOf,
           until: cleanUntil,
-          userAgent: p.userAgent
+          userAgent: p.userAgent,
+          redirectPrefix: rawRedirectPrefix
         };
         this.callbacks.onWebSignIn(this.manifest.id, opts).then(
-          (cookie: string) => {
-            const sanitized = typeof cookie === 'string'
-              ? cookie.replace(/[\r\n]+/g, ' ').trim()
+          (captured: string) => {
+            const sanitized = typeof captured === 'string'
+              ? captured.replace(/[\r\n]+/g, ' ').trim()
               : '';
+            if (rawRedirectPrefix.length > 0) {
+              if (
+                sanitized.length === 0 ||
+                !sanitized.toLowerCase().startsWith(rawRedirectPrefix.toLowerCase())
+              ) {
+                this.resolveVmAsync(
+                  gen,
+                  cbId,
+                  true,
+                  asyncErrorJson('signIn', 'OAuth redirect callback did not match expected prefix')
+                );
+                return;
+              }
+              const reply: CookieReply = {
+                cookie: '',
+                redirectUrl: sanitized,
+                url: sanitized
+              };
+              this.resolveVmAsync(gen, cbId, false, JSON.stringify(reply));
+              return;
+            }
             if (sanitized.length === 0) {
               this.resolveVmAsync(
                 gen,

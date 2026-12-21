@@ -56,6 +56,7 @@ export interface WebSignInModalState {
   cookiesOf: string;
   until: string[];
   userAgent: string;
+  redirectPrefix: string;
 }
 
 export interface InstallConfirmState {

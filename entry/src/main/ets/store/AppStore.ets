@@ -73,7 +73,8 @@ function createEmptyWebSignInModal(): WebSignInModalState {
     url: '',
     cookiesOf: '',
     until: [],
-    userAgent: ''
+    userAgent: '',
+    redirectPrefix: ''
   };
 }
 
@@ -1300,7 +1301,8 @@ export class AppStore {
         url: opts.url,
         cookiesOf: effectiveCookiesOf,
         until: opts.until ? opts.until.slice() : [],
-        userAgent: opts.userAgent || ''
+        userAgent: opts.userAgent || '',
+        redirectPrefix: opts.redirectPrefix || ''
       };
     });
   }

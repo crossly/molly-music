@@ -98,8 +98,28 @@ export struct WebSignInSheet {
       } catch (_e) {
         // Ignore transient load error
       }
-      this.startCookiePolling();
+      if (this.store.webSignInModal.redirectPrefix.length === 0) {
+        this.startCookiePolling();
+      }
     }
+  }
+
+  private tryCompleteRedirect(candidateUrl: string): boolean {
+    if (this.completed || !this.store.webSignInModal.visible) {
+      return false;
+    }
+    const prefix = this.store.webSignInModal.redirectPrefix;
+    if (prefix.length === 0 || candidateUrl.length === 0) {
+      return false;
+    }
+    if (candidateUrl.toLowerCase().startsWith(prefix.toLowerCase())) {
+      this.completed = true;
+      this.stopCookiePolling();
+      this.clearIncognitoCookies();
+      this.store.completeWebSignIn(candidateUrl);
+      return true;
+    }
+    return false;
   }
 
   private startCookiePolling(): void {
@@ -295,17 +315,43 @@ export struct WebSignInSheet {
               }
               this.configureAndLoadUrl();
             })
-            .onPageBegin(() => {
+            .onLoadIntercept((event): boolean => {
+              if (!event || !event.data) {
+                return false;
+              }
+              let reqUrl = '';
+              try {
+                reqUrl = event.data.getRequestUrl() || '';
+              } catch (_e) {
+                reqUrl = '';
+              }
+              return this.tryCompleteRedirect(reqUrl);
+            })
+            .onPageBegin((event) => {
+              if (event && typeof event.url === 'string' && this.tryCompleteRedirect(event.url)) {
+                return;
+              }
               this.pageLoading = true;
             })
             .onPageEnd(() => {
               this.pageLoading = false;
               this.firstLoadDone = true;
-              if (this.lastLoadedUrl.length > 0) {
+              if (this.lastLoadedUrl.length > 0 && this.store.webSignInModal.redirectPrefix.length === 0) {
                 this.checkCookiesNow();
               }
             })
-            .onErrorReceive(() => {
+            .onErrorReceive((event) => {
+              if (event && event.request) {
+                let errUrl = '';
+                try {
+                  errUrl = event.request.getRequestUrl() || '';
+                } catch (_e) {
+                  errUrl = '';
+                }
+                if (this.tryCompleteRedirect(errUrl)) {
+                  return;
+                }
+              }
               this.pageLoading = false;
               this.firstLoadDone = true;
             })

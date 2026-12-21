@@ -337,6 +337,7 @@ export interface WebSignInOptions {
   cookiesOf: string;
   until: string[];
   userAgent?: string;
+  redirectPrefix?: string;
 }
 
 export interface RedirectOptions {
