@@ -1,3 +1,4 @@
+import { bundleManager } from '@kit.AbilityKit';
 import {
   AppearanceMode,
   AudioQuality,
@@ -28,6 +29,18 @@ export struct SettingsPage {
   @Local bridgeTestVersion: string = '';
   @Local bridgeTestTools: string[] = [];
   @Local bridgeTestError: string = '';
+
+  private appVersionLabel(): string {
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      if (info && info.versionName && info.versionName.length > 0) {
+        return `v${info.versionName}`;
+      }
+    } catch (_e) {
+      // Fallback to default version label
+    }
+    return 'v0.1.0';
+  }
 
   private store: AppStore = AppStore.instance();
 
@@ -743,7 +756,7 @@ export struct SettingsPage {
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
 
-              Text('v1.0.0')
+              Text(this.appVersionLabel())
                 .fontSize(ThemeTokens.FONT_MICRO)
                 .fontWeight(600)
                 .fontColor($r('app.color.accent_jasmine'))
