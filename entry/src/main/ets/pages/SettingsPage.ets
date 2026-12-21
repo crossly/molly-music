@@ -35,7 +35,7 @@ export struct SettingsPage {
     } catch (_e) {
       // Fallback to default version label
     }
-    return 'v0.1.0';
+    return 'v0.1.1';
   }
 
   private store: AppStore = AppStore.instance();
