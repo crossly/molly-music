@@ -1,0 +1,9 @@
+{
+  "modelVersion": "6.0.0",
+  "description": "Molly Music (茉莉音乐) - Native HarmonyOS NEXT music player with full MyGo Music plugin compatibility.",
+  "dependencies": {
+  },
+  "devDependencies": {
+    "@ohos/hypium": "1.0.21"
+  }
+}

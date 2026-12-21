@@ -1,4 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#ea580c"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">MM</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E88294"/>
+      <stop offset="100%" stop-color="#A92640"/>
+    </linearGradient>
+    <linearGradient id="jade" x1="20" y1="10" x2="42" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FCFBF7"/>
+      <stop offset="100%" stop-color="#EAE5D9"/>
+    </linearGradient>
+    <linearGradient id="leaf" x1="34" y1="12" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7FD15E"/>
+      <stop offset="100%" stop-color="#3E8E3B"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <!-- Upper spring-green leaf flag -->
+  <path d="M35.5 11.5C42.5 15.5 47.5 23 45.2 33.8C44.7 36 42.6 37 42.2 34.8C41.8 29.2 39.2 24.4 34.8 21.5Z" fill="url(#leaf)"/>
+  <!-- Lower jasmine leaf bud -->
+  <path d="M32.5 50.5C38.2 49.6 42.6 45.8 43.8 40.6C38.4 40.8 34.6 43.6 32.5 48.2Z" fill="url(#leaf)"/>
+  <!-- Matte white-jade jasmine petal note stem & blooming bud notehead -->
+  <path d="M33.2 10.2C34.8 10.2 36.2 12.2 36.4 14.8C39.2 18.2 43.2 21.2 44.4 27.6C40.2 24.4 36.8 23.8 35.2 21.4V42.2C35.2 48.6 30.2 53.8 23.8 53.8C19.6 53.8 17.2 50.8 17.8 47.2C18.4 43.4 22.2 40.2 27.2 40.2C29.4 40.2 31.2 39.2 31.6 36.4V13.4C31.6 11.2 32.2 10.2 33.2 10.2Z" fill="url(#jade)"/>
+  <!-- Subtle inner jasmine petal fold -->
+  <path d="M21.4 48.8C23.8 46.2 27.4 44.8 31.4 44.6C29.4 49.2 25.4 51.4 21.4 48.8Z" fill="#DFD9CB" opacity="0.7"/>
 </svg>

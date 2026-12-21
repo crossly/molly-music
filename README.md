@@ -1,5 +1,153 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<div align="center">
 
-# molly-music-hmos
+<img src="assets/molly_music_icon.png" width="112" height="112" alt="Molly Music Logo" style="border-radius: 26px;">
 
-Created in [T3 Code](https://t3.codes).
+# Molly Music · 茉莉音乐
+
+**献给鸿蒙生态的优雅、开放、插件化原生音乐播放器**
+
+[![Derived from MyGo Music](https://img.shields.io/badge/Derived%20from-egoist%2Fmygo--music-E62442?style=flat-square&logo=github)](https://github.com/egoist/mygo-music)
+[![HarmonyOS NEXT](https://img.shields.io/badge/HarmonyOS-NEXT%20(API%2012%2B)-0A59F7?style=flat-square)](https://developer.huawei.com/)
+[![ArkUI V2](https://img.shields.io/badge/UI-ArkUI%20%2F%20ArkTS%20V2-FF4D6A?style=flat-square)](https://developer.huawei.com/)
+[![Plugin Engine](https://img.shields.io/badge/Plugin%20VM-Native%20JSVM%20(V8)-1F883D?style=flat-square)](entry/src/main/cpp/)
+
+</div>
+
+> [!IMPORTANT]
+> ### 致敬与衍生声明 / Origin & Attribution
+>
+> **Molly Music（茉莉音乐）完全衍生自开源项目 [egoist/mygo-music](https://github.com/egoist/mygo-music)**，并完整集成了 **MyGo Music 的开放插件系统与社区插件生态**。
+>
+> 原项目 [**egoist/mygo-music**](https://github.com/egoist/mygo-music) 优雅地定义了「播放器本体与音源完全解耦」的现代化插件架构；茉莉音乐在此设计哲学与完整插件协议之上，使用 **ArkUI / ArkTS V2 + 原生 C++ JSVM (V8)** 为 **HarmonyOS NEXT** 打造了一套从底层运行时到交互动效全面重塑的原生音乐体验。
+>
+> 👉 **原项目仓库：[https://github.com/egoist/mygo-music](https://github.com/egoist/mygo-music)**
+
+---
+
+## 为什么是茉莉音乐？
+
+音乐播放器不该被单一平台的曲库、臃肿的社交动态和冗长的开屏广告绑架。
+
+**茉莉音乐（Molly Music）** 把纯粹还给聆听本身——一首歌、一张贴盘慢转的黑胶、一片随旋律呼吸的舞台光影，以及一个由全球开发者共建的 **MyGo 开放音源生态**。无论是主流在线曲库、播客电台，还是手机里珍藏的无损本地专辑，都能在同一个温润通透的界面中自由流转。
+
+---
+
+## 产品预览
+
+> 以下全部为 HarmonyOS NEXT 模拟器真实运行截图，无任何后期修饰。
+
+<div align="center">
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="assets/screenshots/home.jpg" width="230" alt="发现首页" />
+      <br /><sub><b>发现首页</b> · 液态玻璃与悬浮底栏</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="assets/screenshots/vinyl.jpg" width="230" alt="黑胶唱盘" />
+      <br /><sub><b>黑胶唱盘</b> · 120Hz 恒速贴盘旋转</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="assets/screenshots/cassette.jpg" width="230" alt="磁带机" />
+      <br /><sub><b>烟熏磁带机</b> · 双磁轴与进度视窗</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="assets/screenshots/stage.jpg" width="230" alt="动态舞台" />
+      <br /><sub><b>动态舞台</b> · 体积光束与 3D 歌词</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="assets/screenshots/plugins.jpg" width="230" alt="MyGo 社区插件商店" />
+      <br /><sub><b>MyGo 社区商店</b> · 一键安装扩展音源</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="assets/screenshots/settings.jpg" width="230" alt="设置中心" />
+      <br /><sub><b>极简设置</b> · 外观、音质与缓存管理</sub>
+    </td>
+  </tr>
+</table>
+</div>
+
+---
+
+## 核心亮点
+
+### 🔌 完整集成 MyGo Music 插件生态
+- **独立隔离原生 JSVM 运行时**：基于鸿蒙系统内置 V8 引擎（`OH_JSVM` / C++ N-API）为每个插件提供独立沙箱虚拟机，无需 WebView 即可高速执行单文件 `.js` / `.ts` ESM 插件，完整支持 `top-level await` 与全部标准 MyGo 插件导出方法。
+- **开箱即用的社区插件商店**：内置 GitHub `topic:mygo-music-plugin` 社区检索，支持输入 `owner/repo` 一键安装与增量更新、导入本地 `.zip` 插件包，以及 `mygo-music://` / `molly-music://` 深链直装；预置官方演示插件方便零配置上手。
+- **严谨的权限与登录隔离**：安装前清晰展示网络域名与权限声明；内置原生二维码扫码登录、独立隐私模式网页登录（自动清理 Cookie 防串号）与本地 OAuth 回调服务；严格校验 `permissions.network`、逐跳防重定向 SSRF 与 ZIP 路径/软链安全。
+- **桌面依赖无缝兼容**：常见插件的 `ffmpeg` 音频解码与 `yt-dlp` 音频解析均已内置直通支持，零额外配置即可播放；对少数需要特定桌面工具的插件，亦可选配 [远端辅助服务](tools/molly-helper-bridge/README.md) 连接电脑或 NAS 运行。
+
+### 💿 令人沉醉的播放与视觉仪式感
+- **三种播放视觉风格**：自由切换 **经典封面**、**贴盘黑胶唱盘**（120Hz `displaySync` 恒速旋转 + 金属唱臂联动）与 **烟熏玻璃磁带机**（双磁轴同步转动 + 实时磁带进度），轻点封面即可丝滑切换至歌词视图。
+- **60fps 逐字丝滑歌词**：基于帧同步时间外推与平滑渐入曲线呈现逐字高亮，支持双语翻译对齐、日文字体自动识别，以及 ≥8 秒间奏时的轻柔热评浮层。
+- **三大演唱会级动态舞台**：**Flow（流体星云与 3D 丝带）**、**Steps（48 频段棱镜频谱与声浪网格）**、**Tilt（五重体积光束、镜头光晕与悬浮光尘）**，暂停自动衰减休眠以节省功耗。
+- **完整曲库与互动体验**：支持歌曲评论浏览、点赞与发表，我喜欢的音乐、歌单增删改与排序、私人电台无尽续播、播客订阅、无损音质切换、响度均衡、100MB 单曲边听边存以及本地音频导入与空间管理。
+
+### 🪟 全形态原生适配与细腻动效
+- **全设备形态优雅自适应**：完整覆盖常规直板手机、**阔直板（如 Pura X）**、**大折叠屏展开双栏**、**90° 悬停分屏桌摆模式**（自动避让物理折痕区，上屏展示黑胶/歌词/舞台，下屏专享控台）及平板 / 2-in-1 宽屏。
+- **智感握持手势适配**：在阔直板与折叠屏侧边栏模式下，支持结合系统握持手势自动将悬浮液态玻璃导航栏贴合至左/右手拇指热区（亦支持手动一键切换）。
+- **无闪屏秒开架构**：采用透明启动窗消除冷启动 Logo 一闪而过，结合两阶段初始化、首页本地快照直出与按需懒挂载，实现百毫秒级直达首页，支持深浅色自动跟随与减少动态效果。
+
+---
+
+## 快速开始与编译
+
+### 环境要求
+- **DevEco Studio**（HarmonyOS SDK API 12+ / Target 26）
+- HarmonyOS NEXT 真机或模拟器（`arm64-v8a`）
+
+### 方式一：DevEco Studio 运行
+1. 克隆本仓库并用 **DevEco Studio** 打开项目根目录。
+2. 在 `File > Project Structure > Signing Configs` 登录账号并开启自动签名（签名配置保存在本地 `.sign/`，已加入 `.gitignore`，不会误提交）。
+3. 连接 HarmonyOS NEXT 设备或启动模拟器，点击 **Run** 即可编译安装。
+
+### 方式二：命令行编译 HAP
+```bash
+export DEVECO_SDK_HOME=/Applications/DevEco-Studio.app/Contents/sdk
+export PATH="/Applications/DevEco-Studio.app/Contents/tools/node/bin:/Applications/DevEco-Studio.app/Contents/tools/ohpm/bin:/Applications/DevEco-Studio.app/Contents/tools/hvigor/bin:/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains:$PATH"
+
+ohpm install --all
+hvigorw assembleHap --no-daemon -p product=default -p buildMode=debug
+
+# 安装至已连接设备
+hdc install -r entry/build/default/outputs/default/entry-default-signed.hap
+```
+
+---
+
+## 项目结构
+
+```text
+molly-music-hmos/
+├── AppScope/                       # 全局应用配置与双层图标资源
+├── assets/                         # 品牌原图、矢量图标与模拟器产品截图
+│   ├── molly_music_icon.png        # 1024×1024 茉莉音符主图标
+│   ├── icon.svg                    # 矢量图标源文件
+│   └── screenshots/                # 真实模拟器运行截图
+├── docs/
+│   └── ICON_DESIGN_SPEC.md         # 图标视觉与无损 WebP 分层导出规范
+├── tools/
+│   └── molly-helper-bridge/        # 可选：零依赖 Node.js 远端辅助服务
+└── entry/src/main/
+    ├── cpp/                        # 原生 C++ JSVM (V8) 插件引擎与 N-API 桥接
+    ├── resources/                  # 深浅色主题色板、多语言文案与内置 demo-plugin
+    └── ets/
+        ├── common/                 # 主题 Token、动效曲线、断点系统、双语 I18n
+        ├── components/             # 播放页、黑胶/磁带、逐字歌词、三大舞台、评论、登录弹窗
+        ├── entryability/           # 窗口沉浸、折痕避让、握持手势与秒开生命周期
+        ├── local/                  # 本地曲库导入、元数据解析与文件管理
+        ├── model/                  # 与 MyGo Music 对齐的统一领域模型
+        ├── pages/                  # 发现、搜索、音乐库、详情页、插件中心、设置页
+        ├── player/                 # AVPlayer 播放引擎、AVSession 播控、LRU 歌曲缓存、歌词解析
+        ├── plugin/                 # 插件转译器、VM 宿主桥接、ZIP 安全安装器、社区目录
+        └── store/                  # 响应式全局状态管理与首页快照持久化
+```
+
+---
+
+## 致谢
+
+- 衷心感谢 [**egoist**](https://github.com/egoist) 与开源项目 [**egoist/mygo-music**](https://github.com/egoist/mygo-music) 提供的核心架构灵感与开放插件协议。
+- 感谢活跃在 GitHub `mygo-music-plugin` 生态中的各位社区插件开发者，让每一位听众都能自由连接自己喜爱的音乐世界。

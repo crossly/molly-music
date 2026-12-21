@@ -1,0 +1,60 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#0B0B0D"
+    },
+    {
+      "name": "surface_page",
+      "value": "#0B0B0D"
+    },
+    {
+      "name": "surface_card",
+      "value": "#16161A"
+    },
+    {
+      "name": "surface_elevated",
+      "value": "#222228"
+    },
+    {
+      "name": "surface_glass",
+      "value": "#A61A1A20"
+    },
+    {
+      "name": "glass_stroke",
+      "value": "#2EFFFFFF"
+    },
+    {
+      "name": "glass_tint_active",
+      "value": "#28FF4D6A"
+    },
+    {
+      "name": "text_primary",
+      "value": "#F7F7FA"
+    },
+    {
+      "name": "text_secondary",
+      "value": "#A2A0A8"
+    },
+    {
+      "name": "text_tertiary",
+      "value": "#82808A"
+    },
+    {
+      "name": "accent_jasmine",
+      "value": "#FF4D6A"
+    },
+    {
+      "name": "accent_jasmine_soft",
+      "value": "#24FF4D6A"
+    },
+    {
+      "name": "accent_rose",
+      "value": "#FF5C77"
+    },
+    {
+      "name": "divider_subtle",
+      "value": "#1AFFFFFF"
+    }
+  ]
+}

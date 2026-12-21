@@ -1,0 +1,4 @@
+-enable-toplevel-obfuscation
+-enable-filename-obfuscation
+-enable-export-obfuscation
+-keep-dts ./src/main/cpp/types/libmolly_jsvm/index.d.ts

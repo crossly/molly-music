@@ -1,0 +1,13 @@
+.sign/
+.hvigor/
+.idea/
+.clangd
+.clang-tidy
+oh_modules/
+**/build/
+**/.cxx/
+**/node_modules/
+.DS_Store
+*.hap
+*.app
+local.properties

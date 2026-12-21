@@ -1,0 +1,2019 @@
+import { ConfigurationConstant, common } from '@kit.AbilityKit';
+import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import { I18n } from '../common/I18n';
+import { LocalMusicSource } from '../local/LocalMusicSource';
+import {
+  Account,
+  AppSettings,
+  AppearanceMode,
+  AudioQuality,
+  Browse,
+  Comment,
+  MusicError,
+  MusicSource,
+  ParsedLyrics,
+  PendingPluginInstall,
+  PlayerStyle,
+  Playlist,
+  RepeatMode,
+  SignInPrompt,
+  SourceCapabilities,
+  SourceInfo,
+  StageStyle,
+  Station,
+  Track,
+  WebSignInOptions,
+  createDefaultSettings,
+  createEmptyCapabilities
+} from '../model/MusicModels';
+import { createEmptyParsedLyrics, findActiveLineIndex } from '../player/LyricsParser';
+import { PlaybackEngine, PlaybackSnapshot } from '../player/PlaybackEngine';
+import { SongCache } from '../player/SongCache';
+import { PluginManager } from '../plugin/PluginManager';
+import { RemoteBridgeTestResult, RemoteHelperBridge } from '../plugin/RemoteHelperBridge';
+import {
+  CommunitySearchPage,
+  DetailRoute,
+  InstallConfirmState,
+  MainTab,
+  PluginHostCallbacks,
+  PluginLogEntry,
+  SignInModalState,
+  WebSignInModalState
+} from './AppStoreContract';
+import { SettingsStore } from './SettingsStore';
+
+const MAX_PLUGIN_LOGS: number = 200;
+const MAX_SEARCH_HISTORY: number = 20;
+const UPDATE_CHECK_INTERVAL_MS: number = 24 * 60 * 60 * 1000;
+const HOME_SNAPSHOT_FILE: string = 'home_snapshot.json';
+
+interface HomeSnapshotFile {
+  sourceId: string;
+  sourceName: string;
+  browse: Browse;
+}
+
+function createEmptySignInModal(): SignInModalState {
+  return {
+    visible: false,
+    pluginId: '',
+    pluginName: '',
+    qr: '',
+    text: '',
+    error: '',
+    busy: false
+  };
+}
+
+function createEmptyWebSignInModal(): WebSignInModalState {
+  return {
+    visible: false,
+    pluginId: '',
+    url: '',
+    cookiesOf: '',
+    until: [],
+    userAgent: ''
+  };
+}
+
+function createEmptyInstallModal(): InstallConfirmState {
+  return {
+    visible: false,
+    pending: null,
+    installing: false,
+    error: ''
+  };
+}
+
+function cloneRecordString(src: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const keys = Object.keys(src);
+  for (let i = 0; i < keys.length; i++) {
+    out[keys[i]] = src[keys[i]];
+  }
+  return out;
+}
+
+function cloneRecordBool(src: Record<string, boolean>): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  const keys = Object.keys(src);
+  for (let i = 0; i < keys.length; i++) {
+    out[keys[i]] = src[keys[i]];
+  }
+  return out;
+}
+
+function cloneSettings(src: AppSettings): AppSettings {
+  return {
+    language: src.language,
+    activeSourceId: src.activeSourceId,
+    disabledPlugins: src.disabledPlugins.slice(),
+    quality: src.quality,
+    appearance: src.appearance,
+    playerStyle: src.playerStyle,
+    stageStyle: src.stageStyle,
+    volume: src.volume,
+    normalize: src.normalize,
+    hotComments: src.hotComments,
+    reduceMotion: src.reduceMotion,
+    cacheMB: src.cacheMB,
+    searchHistory: src.searchHistory.slice(),
+    pluginsCheckedAt: src.pluginsCheckedAt,
+    pluginUpdates: cloneRecordString(src.pluginUpdates),
+    remoteBridgeUrl: src.remoteBridgeUrl,
+    remoteBridgeToken: src.remoteBridgeToken
+  };
+}
+
+@ObservedV2
+export class AppStore {
+  private static _instance: AppStore | null = null;
+
+  static instance(): AppStore {
+    if (AppStore._instance === null) {
+      AppStore._instance = new AppStore();
+    }
+    return AppStore._instance;
+  }
+
+  // Core navigation & source state
+  @Trace ready: boolean = false;
+  @Trace activeTab: MainTab = 'home';
+  @Trace detailStack: DetailRoute[] = [];
+  @Trace activeSourceId: string = 'local';
+  @Trace sources: SourceInfo[] = [];
+  @Trace activeCaps: SourceCapabilities = createEmptyCapabilities();
+  @Trace account: Account | null = null;
+  @Trace needsSignIn: boolean = false;
+  @Trace needsSetup: boolean = false;
+  @Trace setupReason: string = '';
+  @Trace settings: AppSettings = createDefaultSettings();
+  @Trace language: 'zh-CN' | 'en' = 'zh-CN';
+  @Trace isDark: boolean = false;
+
+  // Playback state
+  @Trace currentTrack: Track | null = null;
+  @Trace isPlaying: boolean = false;
+  @Trace isBuffering: boolean = false;
+  @Trace positionMs: number = 0;
+  @Trace positionAnchorWallMs: number = 0;
+  @Trace durationMs: number = 0;
+  @Trace playbackError: string = '';
+  @Trace queue: Track[] = [];
+  @Trace queueOrder: number[] = [];
+  @Trace queueAt: number = -1;
+  @Trace shuffle: boolean = false;
+  @Trace repeat: RepeatMode = RepeatMode.Off;
+  @Trace radioName: string = '';
+  @Trace currentQuality: string = '';
+  @Trace isLossless: boolean = false;
+  @Trace parsedLyrics: ParsedLyrics = createEmptyParsedLyrics();
+  @Trace lyricsLoading: boolean = false;
+  @Trace activeLyricIndex: number = -1;
+  @Trace trackComments: Comment[] = [];
+  @Trace trackCommentsTotal: number = 0;
+  @Trace trackCommentsMore: boolean = false;
+  @Trace nowPlayingOpen: boolean = false;
+
+  // Library & content state
+  @Trace homeBrowse: Browse | null = null;
+  @Trace homeLoading: boolean = false;
+  @Trace libraryLoading: boolean = false;
+  @Trace homeError: string = '';
+  @Trace recentTracks: Track[] = [];
+  @Trace myPlaylists: Playlist[] = [];
+  @Trace savedPlaylists: Playlist[] = [];
+  @Trace likedMap: Record<string, boolean> = {};
+  @Trace cacheSizeBytes: number = 0;
+  @Trace localStorageBytes: number = 0;
+
+  // Modals & notifications
+  @Trace toastText: string = '';
+  @Trace signInModal: SignInModalState = createEmptySignInModal();
+  @Trace webSignInModal: WebSignInModalState = createEmptyWebSignInModal();
+  @Trace installModal: InstallConfirmState = createEmptyInstallModal();
+  @Trace pluginLogs: PluginLogEntry[] = [];
+
+  @Trace snapshotSourceName: string = '';
+
+  // Internal services (not @Trace)
+  private context: common.UIAbilityContext | null = null;
+  private settingsStore: SettingsStore | null = null;
+  private songCache: SongCache | null = null;
+  private localSource: LocalMusicSource | null = null;
+  private pluginManager: PluginManager | null = null;
+  private engine: PlaybackEngine | null = null;
+
+  private fastInitialized: boolean = false;
+  private initialized: boolean = false;
+  private storageScanned: boolean = false;
+  private storageScanTimer: number = -1;
+  private toastTimer: number = -1;
+  private commentsOffset: number = 0;
+  private commentsLoading: boolean = false;
+  private commentsSeq: number = 0;
+  private signInSeq: number = 0;
+  private activeSignInPluginId: string = '';
+  private homeLoadSeq: number = 0;
+  private accountLoadSeq: number = 0;
+  private playlistsLoadSeq: number = 0;
+  private recentLoadSeq: number = 0;
+  private installSeq: number = 0;
+  private likeSeqMap: Map<string, number> = new Map<string, number>();
+  private pendingWebSignInResolve: ((cookie: string) => void) | null = null;
+  private pendingWebSignInReject: ((err: Error) => void) | null = null;
+  private homeCache: Map<string, Browse> = new Map<string, Browse>();
+
+  /**
+   * Synchronous < 2ms startup shell called in EntryAbility.onCreate().
+   * Only loads settings, theme/language, and the cached home snapshot so Frame 1
+   * renders real content immediately with zero blocking I/O.
+   */
+  initFast(context: common.UIAbilityContext): void {
+    if (this.fastInitialized) {
+      return;
+    }
+    this.fastInitialized = true;
+    this.context = context;
+
+    const filesDir = context.filesDir;
+    this.settingsStore = new SettingsStore(filesDir);
+    const loadedSettings = this.settingsStore.load();
+    this.settings = loadedSettings;
+
+    I18n.setLanguage(loadedSettings.language);
+    this.language = I18n.language();
+    this.applyAppearance(loadedSettings.appearance);
+
+    this.hydrateHomeSnapshot(filesDir, loadedSettings.activeSourceId);
+  }
+
+  /**
+   * Deferred startup pipeline scheduled right after Frame 1 commits to RenderService.
+   * Parallelizes plugin discovery & AVSession initialization, and defers directory byte scans.
+   */
+  async initDeferred(): Promise<void> {
+    if (this.initialized || !this.context) {
+      return;
+    }
+    this.initialized = true;
+    const context = this.context;
+    const filesDir = context.filesDir;
+    const cacheDir = context.cacheDir;
+    const loadedSettings = this.settings;
+
+    this.songCache = new SongCache(cacheDir);
+    this.localSource = new LocalMusicSource(filesDir);
+
+    const callbacks: PluginHostCallbacks = {
+      onSignInPrompt: (pluginId: string, prompt: SignInPrompt) => {
+        this.handlePluginSignInPrompt(pluginId, prompt);
+      },
+      onWebSignIn: (pluginId: string, opts: WebSignInOptions): Promise<string> => {
+        return this.openWebSignInPromise(pluginId, opts);
+      },
+      onLog: (pluginId: string, level: string, message: string) => {
+        this.appendPluginLog(pluginId, level, message);
+      },
+      getLanguage: (): 'zh-CN' | 'en' => {
+        return this.language;
+      }
+    };
+
+    this.pluginManager = new PluginManager(context, callbacks);
+    this.pluginManager.setLanguage(this.language);
+    this.pluginManager.setDisabledIds(loadedSettings.disabledPlugins);
+    this.pluginManager.setRemoteBridge(loadedSettings.remoteBridgeUrl, loadedSettings.remoteBridgeToken);
+
+    this.engine = new PlaybackEngine(filesDir, this.songCache, {
+      onStateChanged: (snapshot: PlaybackSnapshot) => {
+        this.applyPlaybackSnapshot(snapshot);
+      },
+      onTrackChanged: (track: Track | null) => {
+        this.handleTrackChanged(track);
+      },
+      onLyricsLoaded: (track: Track, parsed: ParsedLyrics) => {
+        if (this.currentTrack && this.currentTrack.id === track.id && this.currentTrack.source === track.source) {
+          this.parsedLyrics = parsed;
+          this.lyricsLoading = false;
+          this.activeLyricIndex = findActiveLineIndex(parsed.lines, this.positionMs);
+        }
+      },
+      onCacheChanged: () => {
+        if (this.songCache) {
+          this.cacheSizeBytes = this.songCache.getCacheSizeBytes();
+        }
+      },
+      getSource: (id: string): MusicSource | null => {
+        return this.getSource(id);
+      },
+      isTrackLiked: (track: Track | null): boolean => {
+        return this.isTrackLiked(track);
+      },
+      onToggleFavorite: () => {
+        if (this.currentTrack) {
+          this.toggleLike(this.currentTrack);
+        }
+      }
+    });
+    this.engine.configure(
+      loadedSettings.quality,
+      loadedSettings.volume,
+      loadedSettings.normalize,
+      loadedSettings.cacheMB
+    );
+
+    await Promise.all([
+      this.pluginManager.init().catch((err: Error) => {
+        this.appendPluginLog('host', 'error', err instanceof Error ? err.message : String(err));
+      }),
+      this.engine.init(context)
+    ]);
+
+    this.rebuildSourcesList();
+    const initialSourceId = this.pickInitialSourceId(loadedSettings.activeSourceId);
+    const hasHydratedHome = this.homeBrowse !== null &&
+      this.homeBrowse.sections.length > 0 &&
+      this.activeSourceId === initialSourceId;
+    this.ready = true;
+    await this.switchSource(initialSourceId, hasHydratedHome);
+
+    // Defer disk directory size scans until idle so cold start stays instantaneous
+    if (this.storageScanTimer !== -1) {
+      clearTimeout(this.storageScanTimer);
+    }
+    this.storageScanTimer = setTimeout(() => {
+      this.storageScanTimer = -1;
+      this.refreshStorageSizes();
+    }, 900);
+
+    // Background plugin update check once every 24h
+    if (Date.now() - this.settings.pluginsCheckedAt > UPDATE_CHECK_INTERVAL_MS) {
+      this.checkPluginUpdates().catch(() => {
+        // Non-blocking background check
+      });
+    }
+  }
+
+  async init(context: common.UIAbilityContext): Promise<void> {
+    this.initFast(context);
+    await this.initDeferred();
+  }
+
+  private refreshStorageSizes(): void {
+    this.storageScanned = true;
+    if (this.songCache) {
+      this.cacheSizeBytes = this.songCache.getCacheSizeBytes();
+    }
+    if (this.localSource) {
+      this.localStorageBytes = this.localSource.getStorageSizeBytes();
+    }
+  }
+
+  private hydrateHomeSnapshot(filesDir: string, preferredSourceId: string): void {
+    const snapPath = `${filesDir}/${HOME_SNAPSHOT_FILE}`;
+    try {
+      if (!fs.accessSync(snapPath)) {
+        return;
+      }
+      const raw = fs.readTextSync(snapPath);
+      if (!raw || raw.length === 0) {
+        return;
+      }
+      const parsed = JSON.parse(raw) as HomeSnapshotFile | null;
+      if (!parsed || typeof parsed.sourceId !== 'string' || parsed.sourceId.length === 0 ||
+        !parsed.browse || !Array.isArray(parsed.browse.sections) || parsed.browse.sections.length === 0) {
+        return;
+      }
+      if (preferredSourceId.length > 0 && parsed.sourceId !== preferredSourceId) {
+        return;
+      }
+      this.activeSourceId = parsed.sourceId;
+      this.snapshotSourceName = typeof parsed.sourceName === 'string' ? parsed.sourceName : '';
+      this.homeCache.set(parsed.sourceId, parsed.browse);
+      this.homeBrowse = parsed.browse;
+    } catch (_err) {
+      // Ignore corrupt or missing snapshot
+    }
+  }
+
+  private persistHomeSnapshot(sourceId: string, sourceName: string, browse: Browse): void {
+    if (!this.context || !browse || !Array.isArray(browse.sections) || browse.sections.length === 0) {
+      return;
+    }
+    const snapPath = `${this.context.filesDir}/${HOME_SNAPSHOT_FILE}`;
+    const payload: HomeSnapshotFile = {
+      sourceId: sourceId,
+      sourceName: sourceName,
+      browse: browse
+    };
+    setTimeout(() => {
+      try {
+        const json = JSON.stringify(payload);
+        const file = fs.openSync(snapPath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+        try {
+          fs.writeSync(file.fd, json);
+        } finally {
+          fs.closeSync(file.fd);
+        }
+      } catch (_err) {
+        // Non-fatal snapshot persistence
+      }
+    }, 0);
+  }
+
+  private pickInitialSourceId(preferred: string): string {
+    if (preferred.length > 0 && this.isSourceEnabled(preferred)) {
+      return preferred;
+    }
+    for (let i = 0; i < this.sources.length; i++) {
+      if (this.sources[i].enabled && !this.sources[i].isLocal) {
+        return this.sources[i].id;
+      }
+    }
+    return 'local';
+  }
+
+  private isSourceEnabled(id: string): boolean {
+    for (let i = 0; i < this.sources.length; i++) {
+      if (this.sources[i].id === id && this.sources[i].enabled) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private rebuildSourcesList(): void {
+    const list: SourceInfo[] = [];
+    const disabled = new Set<string>(this.settings.disabledPlugins);
+    if (this.pluginManager) {
+      const plugins = this.pluginManager.getPlugins();
+      for (let i = 0; i < plugins.length; i++) {
+        const raw = plugins[i].info();
+        const updateVer = this.settings.pluginUpdates[raw.id] || raw.updateVersion || '';
+        list.push({
+          id: raw.id,
+          name: raw.name,
+          version: raw.version,
+          iconPath: raw.iconPath,
+          playback: raw.playback,
+          settings: raw.settings,
+          navigation: raw.navigation,
+          permissions: raw.permissions,
+          enabled: !disabled.has(raw.id),
+          isLocal: false,
+          repo: raw.repo,
+          installedVersion: raw.installedVersion || raw.version,
+          updateVersion: updateVer
+        });
+      }
+    }
+    if (this.localSource) {
+      list.push(this.localSource.info());
+    }
+    this.sources = list;
+  }
+
+  private applyPlaybackSnapshot(snapshot: PlaybackSnapshot): void {
+    this.currentTrack = snapshot.currentTrack;
+    this.isPlaying = snapshot.isPlaying;
+    this.isBuffering = snapshot.isBuffering;
+    this.positionMs = snapshot.positionMs;
+    this.positionAnchorWallMs = snapshot.positionAnchorWallMs;
+    this.durationMs = snapshot.durationMs;
+    this.playbackError = snapshot.playbackError;
+    this.queue = snapshot.queue;
+    this.queueOrder = snapshot.queueOrder;
+    this.queueAt = snapshot.queueAt;
+    this.shuffle = snapshot.shuffle;
+    this.repeat = snapshot.repeat;
+    this.radioName = snapshot.radioName;
+    this.currentQuality = snapshot.currentQuality;
+    this.isLossless = snapshot.isLossless;
+
+    const nextIdx = findActiveLineIndex(this.parsedLyrics.lines, snapshot.positionMs);
+    if (nextIdx !== this.activeLyricIndex) {
+      this.activeLyricIndex = nextIdx;
+    }
+  }
+
+  private handleTrackChanged(track: Track | null): void {
+    this.parsedLyrics = createEmptyParsedLyrics();
+    this.lyricsLoading = track !== null;
+    this.activeLyricIndex = -1;
+    this.trackComments = [];
+    this.trackCommentsTotal = 0;
+    this.trackCommentsMore = false;
+    this.commentsOffset = 0;
+    this.commentsSeq++;
+    this.commentsLoading = false;
+
+    if (!track) {
+      return;
+    }
+    // Check liked status for current track
+    const src = this.getSource(track.source);
+    if (src && src.can('isLiked')) {
+      src.isLiked([track.id]).then((map: Record<string, boolean>) => {
+        this.mergeLikedMap(track.source, map);
+        if (this.engine) {
+          this.engine.syncFavoriteState();
+        }
+      }).catch(() => {
+        // Ignore
+      });
+    }
+    // Preload top comments for quiet-span hot comment overlay
+    if (src && src.can('comments') && this.settings.hotComments) {
+      this.loadComments(true, true).catch(() => {
+        // Ignore
+      });
+    }
+  }
+
+  handleDeepLink(uri: string): void {
+    if (!uri || uri.length === 0) {
+      return;
+    }
+    const lower = uri.toLowerCase();
+    if (lower.includes('install')) {
+      const qIdx = uri.indexOf('?');
+      if (qIdx >= 0) {
+        let query = uri.substring(qIdx + 1);
+        const hashIdx = query.indexOf('#');
+        if (hashIdx >= 0) {
+          query = query.substring(0, hashIdx);
+        }
+        const parts = query.split('&');
+        for (let i = 0; i < parts.length; i++) {
+          const eqIdx = parts[i].indexOf('=');
+          if (eqIdx > 0 && parts[i].substring(0, eqIdx) === 'repo') {
+            let repo = parts[i].substring(eqIdx + 1);
+            try {
+              repo = decodeURIComponent(repo);
+            } catch (_) {
+              // Keep raw
+            }
+            repo = repo.trim();
+            if (repo.length > 0) {
+              this.setTab('plugins');
+              this.startInstallRepo(repo);
+            }
+            return;
+          }
+        }
+      }
+    }
+    if (lower.includes('/tab/')) {
+      const idx = lower.indexOf('/tab/');
+      const tab = lower.substring(idx + 5).split(/[/?#]/)[0];
+      if (tab === 'home' || tab === 'search' || tab === 'library' || tab === 'plugins' || tab === 'settings') {
+        this.setTab(tab as MainTab);
+      }
+    }
+  }
+
+  showToast(message: string): void {
+    if (this.toastTimer !== -1) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = -1;
+    }
+    this.toastText = message;
+    if (message.length > 0) {
+      this.toastTimer = setTimeout(() => {
+        this.toastText = '';
+        this.toastTimer = -1;
+      }, 2600);
+    }
+  }
+
+  setTab(tab: MainTab): void {
+    this.activeTab = tab;
+    this.detailStack = [];
+    if (tab === 'settings' && !this.storageScanned) {
+      this.refreshStorageSizes();
+    }
+  }
+
+  pushDetail(route: DetailRoute): void {
+    const next = this.detailStack.slice();
+    next.push(route);
+    this.detailStack = next;
+  }
+
+  popDetail(): void {
+    if (this.detailStack.length === 0) {
+      return;
+    }
+    this.detailStack = this.detailStack.slice(0, this.detailStack.length - 1);
+  }
+
+  clearDetails(): void {
+    if (this.detailStack.length > 0) {
+      this.detailStack = [];
+    }
+  }
+
+  async switchSource(sourceId: string, silentRefresh: boolean = false): Promise<void> {
+    const src = this.getSource(sourceId);
+    if (!src || !src.info().enabled) {
+      return;
+    }
+    this.homeLoadSeq++;
+    this.accountLoadSeq++;
+    this.playlistsLoadSeq++;
+    this.recentLoadSeq++;
+
+    this.activeSourceId = src.id;
+    this.snapshotSourceName = src.info().name;
+    this.activeCaps = src.capabilities();
+    this.detailStack = [];
+    this.account = null;
+    this.needsSignIn = false;
+    this.needsSetup = false;
+    this.setupReason = '';
+    this.homeLoading = false;
+    this.homeError = '';
+    this.myPlaylists = [];
+    this.savedPlaylists = [];
+    this.recentTracks = [];
+
+    const cachedHome = this.homeCache.get(src.id);
+    this.homeBrowse = cachedHome !== undefined ? cachedHome : null;
+
+    if (this.settings.activeSourceId !== src.id) {
+      const nextSettings = cloneSettings(this.settings);
+      nextSettings.activeSourceId = src.id;
+      this.commitSettings(nextSettings);
+    }
+
+    await Promise.all([
+      this.refreshAccount(),
+      this.refreshHome(false, silentRefresh),
+      this.refreshPlaylists(),
+      this.refreshRecent()
+    ]);
+  }
+
+  getActiveSource(): MusicSource | null {
+    return this.getSource(this.activeSourceId);
+  }
+
+  getSource(id: string): MusicSource | null {
+    if (id === 'local') {
+      return this.localSource;
+    }
+    if (this.pluginManager) {
+      const p = this.pluginManager.getPlugin(id);
+      if (p !== undefined) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  capsForSource(sourceId: string): SourceCapabilities {
+    const src = this.getSource(sourceId);
+    if (!src) {
+      return createEmptyCapabilities();
+    }
+    return src.capabilities();
+  }
+
+  headersForImage(url: string, sourceId?: string): Record<string, string> | null {
+    if (!url || url.length === 0 || !this.pluginManager) {
+      return null;
+    }
+    return this.pluginManager.headersForImage(url, sourceId);
+  }
+
+  async refreshHome(force: boolean = false, silent: boolean = false): Promise<void> {
+    const src = this.getActiveSource();
+    if (!src) {
+      return;
+    }
+    const sourceId = src.id;
+    const seq = ++this.homeLoadSeq;
+    if (!force && this.homeCache.has(sourceId)) {
+      const cached = this.homeCache.get(sourceId);
+      if (cached !== undefined) {
+        this.homeBrowse = cached;
+      }
+    }
+    if (!src.can('home')) {
+      this.homeBrowse = { title: src.info().name, sections: [] };
+      this.homeLoading = false;
+      this.homeError = '';
+      this.needsSignIn = false;
+      this.needsSetup = false;
+      this.setupReason = '';
+      return;
+    }
+
+    if (!silent) {
+      this.homeLoading = true;
+    }
+    this.homeError = '';
+    if (force) {
+      this.needsSignIn = false;
+      this.needsSetup = false;
+      this.setupReason = '';
+    }
+    try {
+      const browse = await src.home();
+      if (seq !== this.homeLoadSeq || this.activeSourceId !== sourceId) {
+        return;
+      }
+      this.homeCache.set(sourceId, browse);
+      this.homeBrowse = browse;
+      this.persistHomeSnapshot(sourceId, src.info().name, browse);
+      this.needsSignIn = false;
+      this.needsSetup = false;
+      this.setupReason = '';
+      this.homeError = '';
+      this.collectAndCheckLiked(browse);
+    } catch (err) {
+      if (seq !== this.homeLoadSeq || this.activeSourceId !== sourceId) {
+        return;
+      }
+      this.handleSourceError(err);
+    } finally {
+      if (seq === this.homeLoadSeq) {
+        this.homeLoading = false;
+      }
+    }
+  }
+
+  private collectAndCheckLiked(browse: Browse): void {
+    const ids: string[] = [];
+    for (let i = 0; i < browse.sections.length; i++) {
+      const sec = browse.sections[i];
+      if (sec.tracks) {
+        for (let j = 0; j < sec.tracks.length && ids.length < 60; j++) {
+          ids.push(sec.tracks[j].id);
+        }
+      }
+    }
+    if (ids.length > 0) {
+      this.checkLiked(ids).catch(() => {
+        // Ignore
+      });
+    }
+  }
+
+  private handleSourceError(err: Object): void {
+    if (err instanceof MusicError) {
+      if (err.code === 'signIn') {
+        this.needsSignIn = true;
+        this.homeError = '';
+        return;
+      }
+      if (err.code === 'setup') {
+        this.needsSetup = true;
+        this.setupReason = err.message;
+        this.homeError = '';
+        return;
+      }
+      this.homeError = err.message;
+      return;
+    }
+    this.homeError = err instanceof Error ? err.message : String(err);
+  }
+
+  async refreshPlaylists(): Promise<void> {
+    const src = this.getActiveSource();
+    const seq = ++this.playlistsLoadSeq;
+    if (!src || !src.can('playlists')) {
+      this.myPlaylists = [];
+      this.savedPlaylists = [];
+      this.libraryLoading = false;
+      return;
+    }
+    const sourceId = src.id;
+    this.libraryLoading = true;
+    try {
+      const all = await src.playlists();
+      if (seq !== this.playlistsLoadSeq || this.activeSourceId !== sourceId) {
+        return;
+      }
+      const mine: Playlist[] = [];
+      const saved: Playlist[] = [];
+      for (let i = 0; i < all.length; i++) {
+        if (all[i].mine) {
+          mine.push(all[i]);
+        } else {
+          saved.push(all[i]);
+        }
+      }
+      this.myPlaylists = mine;
+      this.savedPlaylists = saved;
+    } catch (_) {
+      // Non-fatal
+    } finally {
+      if (seq === this.playlistsLoadSeq) {
+        this.libraryLoading = false;
+      }
+    }
+  }
+
+  private async refreshRecent(): Promise<void> {
+    const src = this.getActiveSource();
+    const seq = ++this.recentLoadSeq;
+    if (!src || !src.can('recent')) {
+      this.recentTracks = [];
+      return;
+    }
+    const sourceId = src.id;
+    try {
+      const tracks = await src.recent();
+      if (seq !== this.recentLoadSeq || this.activeSourceId !== sourceId) {
+        return;
+      }
+      this.recentTracks = tracks;
+    } catch (_) {
+      // Non-fatal
+    }
+  }
+
+  async refreshAccount(): Promise<void> {
+    const src = this.getActiveSource();
+    const seq = ++this.accountLoadSeq;
+    if (!src || !src.can('account')) {
+      this.account = null;
+      return;
+    }
+    const sourceId = src.id;
+    try {
+      const acc = await src.account();
+      if (seq !== this.accountLoadSeq || this.activeSourceId !== sourceId) {
+        return;
+      }
+      this.account = acc;
+      if (acc !== null) {
+        this.needsSignIn = false;
+      }
+    } catch (err) {
+      if (seq !== this.accountLoadSeq || this.activeSourceId !== sourceId) {
+        return;
+      }
+      if (err instanceof MusicError && err.code === 'signIn') {
+        this.account = null;
+        this.needsSignIn = true;
+      }
+    }
+  }
+
+  private mergeLikedMap(sourceId: string, map: Record<string, boolean>): void {
+    const next = cloneRecordBool(this.likedMap);
+    const keys = Object.keys(map);
+    for (let i = 0; i < keys.length; i++) {
+      const id = keys[i];
+      const val = Boolean(map[id]);
+      next[`${sourceId}:${id}`] = val;
+    }
+    this.likedMap = next;
+  }
+
+  async checkLiked(ids: string[]): Promise<void> {
+    const src = this.getActiveSource();
+    if (!src || !src.can('isLiked') || ids.length === 0) {
+      return;
+    }
+    const sourceId = src.id;
+    try {
+      const result = await src.isLiked(ids);
+      this.mergeLikedMap(sourceId, result);
+    } catch (_) {
+      // Non-fatal
+    }
+  }
+
+  isTrackLiked(track: Track | null): boolean {
+    if (!track) {
+      return false;
+    }
+    const scoped = this.likedMap[`${track.source}:${track.id}`];
+    return scoped === true;
+  }
+
+  async toggleLike(track: Track): Promise<void> {
+    const src = this.getSource(track.source);
+    if (!src) {
+      return;
+    }
+    const isEpisode = track.showId !== undefined && track.showId.length > 0;
+    if (isEpisode && !src.can('likeEpisode')) {
+      return;
+    }
+    if (!isEpisode && !src.can('like')) {
+      return;
+    }
+
+    const scopedKey = `${track.source}:${track.id}`;
+    const seq = (this.likeSeqMap.get(scopedKey) ?? 0) + 1;
+    this.likeSeqMap.set(scopedKey, seq);
+
+    const nextLiked = !this.isTrackLiked(track);
+    const optimistic: Record<string, boolean> = {};
+    optimistic[track.id] = nextLiked;
+    this.mergeLikedMap(track.source, optimistic);
+    if (this.engine) {
+      this.engine.syncFavoriteState();
+    }
+
+    try {
+      if (isEpisode) {
+        await src.likeEpisode(track.id, nextLiked);
+      } else {
+        await src.like(track.id, nextLiked);
+      }
+    } catch (err) {
+      // Revert optimistic update only if no newer toggle superseded this request
+      if (this.likeSeqMap.get(scopedKey) === seq) {
+        const revert: Record<string, boolean> = {};
+        revert[track.id] = !nextLiked;
+        this.mergeLikedMap(track.source, revert);
+        if (this.engine) {
+          this.engine.syncFavoriteState();
+        }
+      }
+      this.showToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  // ==================== Playlist CRUD Helpers ====================
+
+  async createPlaylist(name: string): Promise<Playlist | null> {
+    const trimmed = name.trim();
+    const src = this.getActiveSource();
+    if (!src || !src.can('createPlaylist') || trimmed.length === 0) {
+      return null;
+    }
+    try {
+      const created = await src.createPlaylist(trimmed);
+      this.homeCache.delete(src.id);
+      await this.refreshPlaylists();
+      return created;
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  }
+
+  async renamePlaylist(id: string, name: string): Promise<boolean> {
+    const trimmed = name.trim();
+    const src = this.getActiveSource();
+    if (!src || !src.can('renamePlaylist') || trimmed.length === 0) {
+      return false;
+    }
+    try {
+      await src.renamePlaylist(id, trimmed);
+      this.homeCache.delete(src.id);
+      await this.refreshPlaylists();
+      return true;
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  }
+
+  async deletePlaylist(id: string): Promise<boolean> {
+    const src = this.getActiveSource();
+    if (!src || !src.can('deletePlaylist')) {
+      return false;
+    }
+    try {
+      await src.deletePlaylist(id);
+      this.homeCache.delete(src.id);
+      await this.refreshPlaylists();
+      return true;
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  }
+
+  async addToPlaylist(playlistId: string, trackIds: string[]): Promise<boolean> {
+    const src = this.getActiveSource();
+    if (!src || !src.can('addToPlaylist') || trackIds.length === 0) {
+      return false;
+    }
+    try {
+      await src.addToPlaylist(playlistId, trackIds);
+      await this.refreshPlaylists();
+      return true;
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  }
+
+  async removeFromPlaylist(playlistId: string, trackIds: string[]): Promise<boolean> {
+    const src = this.getActiveSource();
+    if (!src || !src.can('removeFromPlaylist') || trackIds.length === 0) {
+      return false;
+    }
+    try {
+      await src.removeFromPlaylist(playlistId, trackIds);
+      await this.refreshPlaylists();
+      return true;
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  }
+
+  // ==================== Playback Controls ====================
+
+  async playTracks(tracks: Track[], startIndex: number, shuffled: boolean = false): Promise<void> {
+    if (!this.engine || tracks.length === 0) {
+      return;
+    }
+    await this.engine.playTracks(tracks, startIndex, shuffled);
+  }
+
+  async playTrack(track: Track): Promise<void> {
+    if (!this.engine) {
+      return;
+    }
+    await this.engine.playTrack(track);
+  }
+
+  playNextInQueue(track: Track): void {
+    if (!this.engine) {
+      return;
+    }
+    this.engine.playNextInQueue(track);
+    this.showToast(I18n.t('player.playNext'));
+  }
+
+  enqueueTrack(track: Track): void {
+    if (!this.engine) {
+      return;
+    }
+    this.engine.enqueueTrack(track);
+    this.showToast(I18n.t('player.addToQueue'));
+  }
+
+  removeFromQueue(orderIdx: number): void {
+    if (this.engine) {
+      this.engine.removeFromQueue(orderIdx);
+    }
+  }
+
+  clearUpcoming(): void {
+    if (this.engine) {
+      this.engine.clearUpcoming();
+    }
+  }
+
+  async jumpToQueue(orderIdx: number): Promise<void> {
+    if (this.engine) {
+      await this.engine.jumpToQueue(orderIdx);
+    }
+  }
+
+  async togglePlayPause(): Promise<void> {
+    if (this.engine) {
+      await this.engine.togglePlayPause();
+    }
+  }
+
+  async retryCurrentTrack(): Promise<void> {
+    if (this.engine) {
+      await this.engine.retryCurrentTrack();
+    }
+  }
+
+  async nextTrack(): Promise<void> {
+    if (this.engine) {
+      await this.engine.next();
+    }
+  }
+
+  async prevTrack(): Promise<void> {
+    if (this.engine) {
+      await this.engine.prev();
+    }
+  }
+
+  async seekTo(ms: number): Promise<void> {
+    if (this.engine) {
+      await this.engine.seekTo(ms);
+    }
+  }
+
+  toggleShuffle(): void {
+    if (this.engine) {
+      this.engine.toggleShuffle();
+    }
+  }
+
+  cycleRepeat(): void {
+    if (this.engine) {
+      this.engine.cycleRepeat();
+    }
+  }
+
+  setVolume(vol: number): void {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(vol) ? vol : 0.85));
+    const nextSettings = cloneSettings(this.settings);
+    nextSettings.volume = clamped;
+    this.commitSettings(nextSettings);
+    if (this.engine) {
+      this.engine.setVolume(clamped);
+    }
+  }
+
+  async startRadio(station: Station): Promise<void> {
+    const src = this.getActiveSource();
+    if (!src || !this.engine || !src.can('stationNext')) {
+      return;
+    }
+    await this.engine.startRadio(src, station);
+  }
+
+  openNowPlaying(): void {
+    if (this.currentTrack !== null) {
+      this.nowPlayingOpen = true;
+    }
+  }
+
+  closeNowPlaying(): void {
+    this.nowPlayingOpen = false;
+  }
+
+  // ==================== Comments ====================
+
+  async loadComments(reset: boolean = false, silent: boolean = false): Promise<void> {
+    const track = this.currentTrack;
+    if (!track || (!reset && this.commentsLoading)) {
+      return;
+    }
+    const src = this.getSource(track.source);
+    if (!src || !src.can('comments')) {
+      return;
+    }
+    if (reset) {
+      this.commentsOffset = 0;
+    }
+    const seq = ++this.commentsSeq;
+    this.commentsLoading = true;
+    const trackId = track.id;
+    const sourceId = track.source;
+    const offset = this.commentsOffset;
+    try {
+      const page = await src.comments(trackId, offset);
+      if (seq !== this.commentsSeq || !this.currentTrack ||
+          this.currentTrack.id !== trackId || this.currentTrack.source !== sourceId) {
+        return;
+      }
+      if (reset) {
+        this.trackComments = page.comments.slice();
+      } else {
+        const merged = this.trackComments.slice();
+        for (let i = 0; i < page.comments.length; i++) {
+          merged.push(page.comments[i]);
+        }
+        this.trackComments = merged;
+      }
+      this.trackCommentsTotal = page.total;
+      this.trackCommentsMore = page.more;
+      this.commentsOffset = this.trackComments.length;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.appendPluginLog(sourceId, 'error', `comments(${trackId}, ${offset}): ${msg}`);
+      if (!silent) {
+        throw new Error(msg);
+      }
+    } finally {
+      if (seq === this.commentsSeq) {
+        this.commentsLoading = false;
+      }
+    }
+  }
+
+  async likeComment(comment: Comment): Promise<void> {
+    const track = this.currentTrack;
+    if (!track) {
+      return;
+    }
+    const src = this.getSource(track.source);
+    if (!src || !src.can('likeComment')) {
+      return;
+    }
+    const nextLiked = !comment.liked;
+    this.updateCommentLikedLocal(comment.id, nextLiked);
+    try {
+      await src.likeComment(track.id, comment.id, nextLiked);
+    } catch (err) {
+      this.updateCommentLikedLocal(comment.id, !nextLiked);
+      this.showToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private updateCommentLikedLocal(commentId: string, liked: boolean): void {
+    const next: Comment[] = [];
+    for (let i = 0; i < this.trackComments.length; i++) {
+      const c = this.trackComments[i];
+      if (c.id === commentId) {
+        next.push({
+          id: c.id,
+          author: c.author,
+          avatarUrl: c.avatarUrl,
+          text: c.text,
+          time: c.time,
+          likes: Math.max(0, c.likes + (liked ? 1 : -1)),
+          liked: liked
+        });
+      } else {
+        next.push(c);
+      }
+    }
+    this.trackComments = next;
+  }
+
+  async postComment(text: string): Promise<void> {
+    const trimmed = text.trim();
+    const track = this.currentTrack;
+    if (!track || trimmed.length === 0) {
+      return;
+    }
+    const src = this.getSource(track.source);
+    if (!src || !src.can('postComment')) {
+      return;
+    }
+    try {
+      const created = await src.postComment(track.id, trimmed);
+      if (!this.currentTrack || this.currentTrack.id !== track.id || this.currentTrack.source !== track.source) {
+        return;
+      }
+      const next: Comment[] = [created];
+      for (let i = 0; i < this.trackComments.length; i++) {
+        next.push(this.trackComments[i]);
+      }
+      this.trackComments = next;
+      this.trackCommentsTotal = this.trackCommentsTotal + 1;
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  // ==================== Auth & Plugins ====================
+
+  private handlePluginSignInPrompt(pluginId: string, prompt: SignInPrompt): void {
+    if (this.activeSignInPluginId.length > 0 && this.activeSignInPluginId !== pluginId) {
+      return;
+    }
+    const src = this.getSource(pluginId);
+    this.signInModal = {
+      visible: true,
+      pluginId: pluginId,
+      pluginName: src ? src.info().name : pluginId,
+      qr: prompt.qr || '',
+      text: prompt.text || '',
+      error: '',
+      busy: true
+    };
+  }
+
+  private openWebSignInPromise(pluginId: string, opts: WebSignInOptions): Promise<string> {
+    if (this.pendingWebSignInReject !== null) {
+      this.pendingWebSignInReject(new Error('Superseded by new sign-in request'));
+      this.pendingWebSignInResolve = null;
+      this.pendingWebSignInReject = null;
+    }
+    // Hide the generic loading dialog while the interactive WebView sign-in sheet is open
+    if (this.signInModal.visible && this.signInModal.pluginId === pluginId && this.signInModal.qr.length === 0) {
+      this.signInModal = createEmptySignInModal();
+    }
+    const effectiveCookiesOf = opts.cookiesOf && opts.cookiesOf.trim().length > 0
+      ? opts.cookiesOf.trim()
+      : opts.url;
+    return new Promise<string>((resolve, reject) => {
+      this.pendingWebSignInResolve = resolve;
+      this.pendingWebSignInReject = reject;
+      this.webSignInModal = {
+        visible: true,
+        pluginId: pluginId,
+        url: opts.url,
+        cookiesOf: effectiveCookiesOf,
+        until: opts.until ? opts.until.slice() : [],
+        userAgent: opts.userAgent || ''
+      };
+    });
+  }
+
+  async startSignIn(pluginId?: string): Promise<void> {
+    const targetId = pluginId && pluginId.length > 0 ? pluginId : this.activeSourceId;
+    const src = this.getSource(targetId);
+    if (!src || !src.can('signIn')) {
+      return;
+    }
+    const seq = ++this.signInSeq;
+    this.activeSignInPluginId = targetId;
+    this.signInModal = {
+      visible: true,
+      pluginId: targetId,
+      pluginName: src.info().name,
+      qr: '',
+      text: I18n.t('common.loading'),
+      error: '',
+      busy: true
+    };
+    try {
+      const acc = await src.signIn();
+      if (seq !== this.signInSeq) {
+        return;
+      }
+      this.activeSignInPluginId = '';
+      this.signInModal = createEmptySignInModal();
+      if (this.activeSourceId === targetId) {
+        this.account = acc;
+        this.needsSignIn = false;
+        this.homeCache.delete(targetId);
+        await Promise.all([
+          this.refreshHome(true),
+          this.refreshPlaylists(),
+          this.refreshRecent()
+        ]);
+      }
+      this.showToast(acc.name.length > 0 ? `${I18n.t('account.signIn')}: ${acc.name}` : I18n.t('common.done'));
+    } catch (err) {
+      if (seq !== this.signInSeq) {
+        return;
+      }
+      this.activeSignInPluginId = '';
+      const msg = err instanceof Error ? err.message : String(err);
+      this.signInModal = {
+        visible: true,
+        pluginId: targetId,
+        pluginName: src.info().name,
+        qr: this.signInModal.qr,
+        text: this.signInModal.text,
+        error: msg,
+        busy: false
+      };
+    }
+  }
+
+  cancelSignIn(): void {
+    this.signInSeq++;
+    this.activeSignInPluginId = '';
+    this.signInModal = createEmptySignInModal();
+    this.cancelWebSignIn('Cancelled');
+  }
+
+  completeWebSignIn(cookie: string): void {
+    const resolve = this.pendingWebSignInResolve;
+    this.pendingWebSignInResolve = null;
+    this.pendingWebSignInReject = null;
+    this.webSignInModal = createEmptyWebSignInModal();
+    if (resolve !== null) {
+      resolve(cookie);
+    }
+  }
+
+  cancelWebSignIn(reason?: string): void {
+    const reject = this.pendingWebSignInReject;
+    const cancelledPlugin = this.webSignInModal.pluginId;
+    this.pendingWebSignInResolve = null;
+    this.pendingWebSignInReject = null;
+    this.webSignInModal = createEmptyWebSignInModal();
+    // Dismiss the companion sign-in modal & bump seq so user cancellation never leaves a stale error/spinner
+    if (cancelledPlugin.length > 0 &&
+        (this.activeSignInPluginId === cancelledPlugin || this.signInModal.pluginId === cancelledPlugin)) {
+      this.signInSeq++;
+      this.activeSignInPluginId = '';
+      this.signInModal = createEmptySignInModal();
+    }
+    if (reject !== null) {
+      reject(new Error(reason && reason.length > 0 ? reason : 'Sign-in cancelled'));
+    }
+  }
+
+  async signOutPlugin(pluginId: string): Promise<void> {
+    const src = this.getSource(pluginId);
+    if (!src || !src.can('signOut')) {
+      return;
+    }
+    try {
+      await src.signOut();
+      this.homeCache.delete(pluginId);
+      if (pluginId === this.activeSourceId) {
+        this.account = null;
+        this.myPlaylists = [];
+        this.savedPlaylists = [];
+        this.recentTracks = [];
+        await this.refreshHome(true);
+      }
+      this.showToast(I18n.t('account.signOut'));
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async signOutActive(): Promise<void> {
+    await this.signOutPlugin(this.activeSourceId);
+  }
+
+  async searchCommunityPlugins(query: string, page: number): Promise<CommunitySearchPage> {
+    if (!this.pluginManager) {
+      return { items: [], total: 0, more: false };
+    }
+    return await this.pluginManager.searchCommunity(query, page);
+  }
+
+  async startInstallRepo(repoInput: string): Promise<void> {
+    const trimmed = repoInput.trim();
+    if (!this.pluginManager || trimmed.length === 0) {
+      return;
+    }
+    if (this.installModal.pending) {
+      try {
+        this.pluginManager.cancelInstall(this.installModal.pending);
+      } catch (_) {
+        // Ignore
+      }
+    }
+    const seq = ++this.installSeq;
+    this.installModal = {
+      visible: true,
+      pending: null,
+      installing: true,
+      error: ''
+    };
+    try {
+      const pending: PendingPluginInstall = await this.pluginManager.prepareInstallFromRepo(trimmed);
+      if (seq !== this.installSeq) {
+        this.pluginManager.cancelInstall(pending);
+        return;
+      }
+      this.installModal = {
+        visible: true,
+        pending: pending,
+        installing: false,
+        error: ''
+      };
+    } catch (err) {
+      if (seq !== this.installSeq) {
+        return;
+      }
+      this.installModal = {
+        visible: true,
+        pending: null,
+        installing: false,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+
+  async startInstallLocalZip(): Promise<void> {
+    if (!this.pluginManager || !this.context) {
+      return;
+    }
+    let pickedUri = '';
+    try {
+      const docPicker = new picker.DocumentViewPicker(this.context);
+      const opts = new picker.DocumentSelectOptions();
+      opts.maxSelectNumber = 1;
+      opts.fileSuffixFilters = ['.zip'];
+      const uris = await docPicker.select(opts);
+      if (!uris || uris.length === 0) {
+        return;
+      }
+      pickedUri = uris[0];
+    } catch (_) {
+      return;
+    }
+
+    if (this.installModal.pending) {
+      try {
+        this.pluginManager.cancelInstall(this.installModal.pending);
+      } catch (_) {
+        // Ignore
+      }
+    }
+    const seq = ++this.installSeq;
+    this.installModal = {
+      visible: true,
+      pending: null,
+      installing: true,
+      error: ''
+    };
+
+    const tmpZipPath = `${this.context.cacheDir}/plugin-import-${Date.now()}.zip`;
+    let srcFile: fs.File | null = null;
+    let dstFile: fs.File | null = null;
+    try {
+      srcFile = fs.openSync(pickedUri, fs.OpenMode.READ_ONLY);
+      dstFile = fs.openSync(tmpZipPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      fs.copyFileSync(srcFile.fd, dstFile.fd);
+    } catch (err) {
+      if (seq === this.installSeq) {
+        this.installModal = {
+          visible: true,
+          pending: null,
+          installing: false,
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+      return;
+    } finally {
+      if (srcFile !== null) {
+        try {
+          fs.closeSync(srcFile);
+        } catch (_) {
+          // Ignore
+        }
+      }
+      if (dstFile !== null) {
+        try {
+          fs.closeSync(dstFile);
+        } catch (_) {
+          // Ignore
+        }
+      }
+    }
+
+    try {
+      const pending = await this.pluginManager.prepareInstallFromZip(tmpZipPath);
+      if (seq !== this.installSeq) {
+        this.pluginManager.cancelInstall(pending);
+        return;
+      }
+      this.installModal = {
+        visible: true,
+        pending: pending,
+        installing: false,
+        error: ''
+      };
+    } catch (err) {
+      if (seq !== this.installSeq) {
+        return;
+      }
+      this.installModal = {
+        visible: true,
+        pending: null,
+        installing: false,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    } finally {
+      try {
+        if (fs.accessSync(tmpZipPath)) {
+          fs.unlinkSync(tmpZipPath);
+        }
+      } catch (_) {
+        // Ignore temp zip cleanup error
+      }
+    }
+  }
+
+  async confirmPendingInstall(): Promise<void> {
+    if (this.installModal.installing || !this.installModal.pending || !this.pluginManager) {
+      return;
+    }
+    const pending = this.installModal.pending;
+    this.installModal = {
+      visible: true,
+      pending: pending,
+      installing: true,
+      error: ''
+    };
+    try {
+      const installed = await this.pluginManager.confirmInstall(pending);
+      const nextSettings = cloneSettings(this.settings);
+      // Remove from disabled list & clear pending update badge
+      const nextDisabled: string[] = [];
+      for (let i = 0; i < nextSettings.disabledPlugins.length; i++) {
+        if (nextSettings.disabledPlugins[i] !== installed.id) {
+          nextDisabled.push(nextSettings.disabledPlugins[i]);
+        }
+      }
+      nextSettings.disabledPlugins = nextDisabled;
+      const nextUpdates: Record<string, string> = {};
+      const uKeys = Object.keys(nextSettings.pluginUpdates);
+      for (let i = 0; i < uKeys.length; i++) {
+        if (uKeys[i] !== installed.id) {
+          nextUpdates[uKeys[i]] = nextSettings.pluginUpdates[uKeys[i]];
+        }
+      }
+      nextSettings.pluginUpdates = nextUpdates;
+      this.commitSettings(nextSettings);
+      this.pluginManager.setDisabledIds(nextSettings.disabledPlugins);
+
+      this.installModal = createEmptyInstallModal();
+      this.homeCache.delete(installed.id);
+      this.rebuildSourcesList();
+      this.showToast(`${installed.info().name} ${I18n.t('common.done')}`);
+      await this.switchSource(installed.id);
+    } catch (err) {
+      this.installModal = {
+        visible: true,
+        pending: pending,
+        installing: false,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+
+  cancelPendingInstall(): void {
+    this.installSeq++;
+    if (this.pluginManager && this.installModal.pending) {
+      try {
+        this.pluginManager.cancelInstall(this.installModal.pending);
+      } catch (_) {
+        // Ignore
+      }
+    }
+    this.installModal = createEmptyInstallModal();
+  }
+
+  async togglePluginEnabled(pluginId: string): Promise<void> {
+    if (!this.pluginManager || pluginId === 'local') {
+      return;
+    }
+    const nextSettings = cloneSettings(this.settings);
+    const idx = nextSettings.disabledPlugins.indexOf(pluginId);
+    const enabling = idx >= 0;
+    if (enabling) {
+      nextSettings.disabledPlugins.splice(idx, 1);
+    } else {
+      nextSettings.disabledPlugins.push(pluginId);
+    }
+    this.commitSettings(nextSettings);
+    this.pluginManager.setDisabledIds(nextSettings.disabledPlugins);
+    this.rebuildSourcesList();
+
+    if (!enabling) {
+      this.homeCache.delete(pluginId);
+      if (this.activeSignInPluginId === pluginId ||
+          this.signInModal.pluginId === pluginId ||
+          this.webSignInModal.pluginId === pluginId) {
+        this.cancelSignIn();
+      }
+      if (this.activeSourceId === pluginId) {
+        const fallback = this.pickInitialSourceId('');
+        await this.switchSource(fallback);
+      }
+    }
+  }
+
+  async removePlugin(pluginId: string): Promise<void> {
+    if (!this.pluginManager || pluginId === 'local') {
+      return;
+    }
+    try {
+      if (this.activeSignInPluginId === pluginId ||
+          this.signInModal.pluginId === pluginId ||
+          this.webSignInModal.pluginId === pluginId) {
+        this.cancelSignIn();
+      }
+      await this.pluginManager.removePlugin(pluginId);
+      this.homeCache.delete(pluginId);
+      const nextSettings = cloneSettings(this.settings);
+      const filtered: string[] = [];
+      for (let i = 0; i < nextSettings.disabledPlugins.length; i++) {
+        if (nextSettings.disabledPlugins[i] !== pluginId) {
+          filtered.push(nextSettings.disabledPlugins[i]);
+        }
+      }
+      nextSettings.disabledPlugins = filtered;
+      const nextUpdates: Record<string, string> = {};
+      const uKeys = Object.keys(nextSettings.pluginUpdates);
+      for (let i = 0; i < uKeys.length; i++) {
+        if (uKeys[i] !== pluginId) {
+          nextUpdates[uKeys[i]] = nextSettings.pluginUpdates[uKeys[i]];
+        }
+      }
+      nextSettings.pluginUpdates = nextUpdates;
+      this.commitSettings(nextSettings);
+      this.rebuildSourcesList();
+
+      if (this.activeSourceId === pluginId) {
+        await this.switchSource(this.pickInitialSourceId(''));
+      }
+      this.showToast(I18n.t('common.done'));
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async checkPluginUpdates(): Promise<void> {
+    if (!this.pluginManager) {
+      return;
+    }
+    try {
+      const updates = await this.pluginManager.checkUpdates();
+      const nextSettings = cloneSettings(this.settings);
+      nextSettings.pluginsCheckedAt = Date.now();
+      nextSettings.pluginUpdates = cloneRecordString(updates);
+      this.commitSettings(nextSettings);
+      this.rebuildSourcesList();
+    } catch (_) {
+      // Non-fatal
+    }
+  }
+
+  getPluginSetting(pluginId: string, key: string): string {
+    const src = this.getSource(pluginId);
+    if (!src) {
+      return '';
+    }
+    return src.getSetting(key);
+  }
+
+  async setPluginSetting(pluginId: string, key: string, value: string): Promise<void> {
+    const src = this.getSource(pluginId);
+    if (!src) {
+      return;
+    }
+    await src.setSetting(key, value);
+    if (this.activeSourceId === pluginId) {
+      this.homeCache.delete(pluginId);
+      this.needsSetup = false;
+      this.setupReason = '';
+      await Promise.all([
+        this.refreshAccount(),
+        this.refreshHome(true),
+        this.refreshPlaylists()
+      ]);
+    }
+  }
+
+  async importLocalAudio(): Promise<void> {
+    if (!this.localSource || !this.context) {
+      return;
+    }
+    try {
+      const count = await this.localSource.importAudioFiles(this.context);
+      this.localStorageBytes = this.localSource.getStorageSizeBytes();
+      if (count > 0) {
+        this.homeCache.delete('local');
+        this.showToast(`+${count} ${I18n.t('common.tracksCount')}`);
+        if (this.activeSourceId === 'local') {
+          await this.refreshHome(true);
+        } else {
+          await this.switchSource('local');
+        }
+      }
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async removeLocalTrack(trackId: string): Promise<void> {
+    if (!this.localSource || trackId.length === 0) {
+      return;
+    }
+    try {
+      const removed = await this.localSource.removeTrack(trackId);
+      this.localStorageBytes = this.localSource.getStorageSizeBytes();
+      if (!removed) {
+        return;
+      }
+      const clearedLike: Record<string, boolean> = {};
+      clearedLike[trackId] = false;
+      this.mergeLikedMap('local', clearedLike);
+      this.homeCache.delete('local');
+      if (this.activeSourceId === 'local') {
+        await Promise.all([
+          this.refreshHome(true),
+          this.refreshPlaylists(),
+          this.refreshRecent()
+        ]);
+      }
+      this.showToast(I18n.t('player.remove'));
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async clearLocalMusic(): Promise<void> {
+    if (!this.localSource) {
+      return;
+    }
+    try {
+      await this.localSource.clearAllTracks();
+      this.localStorageBytes = this.localSource.getStorageSizeBytes();
+      const nextLiked: Record<string, boolean> = {};
+      const keys = Object.keys(this.likedMap);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (!k.startsWith('local:')) {
+          nextLiked[k] = this.likedMap[k];
+        }
+      }
+      this.likedMap = nextLiked;
+      this.homeCache.delete('local');
+      if (this.activeSourceId === 'local') {
+        await Promise.all([
+          this.refreshHome(true),
+          this.refreshPlaylists(),
+          this.refreshRecent()
+        ]);
+      }
+      this.showToast(I18n.t('common.done'));
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private appendPluginLog(pluginId: string, level: string, message: string): void {
+    const entry: PluginLogEntry = {
+      time: Date.now(),
+      pluginId: pluginId,
+      level: level,
+      message: message
+    };
+    const next = this.pluginLogs.slice();
+    next.push(entry);
+    if (next.length > MAX_PLUGIN_LOGS) {
+      this.pluginLogs = next.slice(next.length - MAX_PLUGIN_LOGS);
+    } else {
+      this.pluginLogs = next;
+    }
+  }
+
+  // ==================== Settings Updates ====================
+
+  private commitSettings(next: AppSettings): void {
+    this.settings = next;
+    if (this.settingsStore) {
+      this.settingsStore.save(next);
+    }
+  }
+
+  private applyAppearance(mode: AppearanceMode): void {
+    if (mode === 'dark') {
+      this.isDark = true;
+    } else if (mode === 'light') {
+      this.isDark = false;
+    } else if (this.context) {
+      this.isDark = this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    } else {
+      this.isDark = false;
+    }
+
+    if (this.context) {
+      try {
+        const appCtx = this.context.getApplicationContext();
+        if (mode === 'dark') {
+          appCtx.setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
+        } else if (mode === 'light') {
+          appCtx.setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT);
+        } else {
+          appCtx.setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+        }
+      } catch (_) {
+        // Non-fatal in previewer
+      }
+    }
+  }
+
+  updateAppearance(mode: AppearanceMode): void {
+    const next = cloneSettings(this.settings);
+    next.appearance = mode;
+    this.commitSettings(next);
+    this.applyAppearance(mode);
+  }
+
+  updateLanguage(lang: string): void {
+    const next = cloneSettings(this.settings);
+    next.language = lang;
+    this.commitSettings(next);
+    I18n.setLanguage(lang);
+    this.language = I18n.language();
+    if (this.pluginManager) {
+      this.pluginManager.setLanguage(this.language);
+    }
+    this.rebuildSourcesList();
+  }
+
+  updateQuality(quality: AudioQuality): void {
+    const next = cloneSettings(this.settings);
+    next.quality = quality;
+    this.commitSettings(next);
+    if (this.engine) {
+      this.engine.setQuality(quality);
+    }
+  }
+
+  updatePlayerStyle(style: PlayerStyle): void {
+    const next = cloneSettings(this.settings);
+    next.playerStyle = style;
+    this.commitSettings(next);
+  }
+
+  updateStageStyle(style: StageStyle): void {
+    const next = cloneSettings(this.settings);
+    next.stageStyle = style;
+    this.commitSettings(next);
+  }
+
+  updateNormalize(on: boolean): void {
+    const next = cloneSettings(this.settings);
+    next.normalize = on;
+    this.commitSettings(next);
+    if (this.engine) {
+      this.engine.setNormalize(on);
+    }
+  }
+
+  updateHotComments(on: boolean): void {
+    const next = cloneSettings(this.settings);
+    next.hotComments = on;
+    this.commitSettings(next);
+  }
+
+  updateReduceMotion(on: boolean): void {
+    const next = cloneSettings(this.settings);
+    next.reduceMotion = on;
+    this.commitSettings(next);
+  }
+
+  updateCacheLimit(mb: number): void {
+    const next = cloneSettings(this.settings);
+    next.cacheMB = mb >= 0 ? mb : 0;
+    this.commitSettings(next);
+    if (this.engine) {
+      this.engine.setCacheLimit(next.cacheMB);
+    }
+  }
+
+  updateRemoteBridge(url: string, token: string): void {
+    const trimmedUrl = url.trim();
+    const trimmedToken = token.trim();
+    const next = cloneSettings(this.settings);
+    next.remoteBridgeUrl = trimmedUrl;
+    next.remoteBridgeToken = trimmedToken;
+    this.commitSettings(next);
+    if (this.pluginManager) {
+      this.pluginManager.setRemoteBridge(trimmedUrl, trimmedToken);
+    }
+  }
+
+  async testRemoteBridge(url?: string, token?: string): Promise<RemoteBridgeTestResult> {
+    const targetUrl = url !== undefined ? url.trim() : this.settings.remoteBridgeUrl;
+    const targetToken = token !== undefined ? token.trim() : this.settings.remoteBridgeToken;
+    return await RemoteHelperBridge.testConnection(targetUrl, targetToken);
+  }
+
+  clearSongCache(): void {
+    if (this.songCache) {
+      this.songCache.clearAll();
+      this.cacheSizeBytes = this.songCache.getCacheSizeBytes();
+    }
+    this.showToast(I18n.t('settings.clearCache'));
+  }
+
+  addSearchHistory(query: string): void {
+    const trimmed = query.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    const next = cloneSettings(this.settings);
+    const list: string[] = [trimmed];
+    for (let i = 0; i < next.searchHistory.length && list.length < MAX_SEARCH_HISTORY; i++) {
+      if (next.searchHistory[i] !== trimmed) {
+        list.push(next.searchHistory[i]);
+      }
+    }
+    next.searchHistory = list;
+    this.commitSettings(next);
+  }
+
+  clearSearchHistory(): void {
+    const next = cloneSettings(this.settings);
+    next.searchHistory = [];
+    this.commitSettings(next);
+  }
+
+  destroy(): void {
+    if (this.toastTimer !== -1) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = -1;
+    }
+    if (this.storageScanTimer !== -1) {
+      clearTimeout(this.storageScanTimer);
+      this.storageScanTimer = -1;
+    }
+    this.cancelWebSignIn('Destroyed');
+    if (this.engine) {
+      this.engine.destroy();
+      this.engine = null;
+    }
+    if (this.pluginManager) {
+      this.pluginManager.closeAll();
+      this.pluginManager = null;
+    }
+    if (this.localSource) {
+      this.localSource.close();
+      this.localSource = null;
+    }
+    this.fastInitialized = false;
+    this.initialized = false;
+    this.storageScanned = false;
+  }
+}

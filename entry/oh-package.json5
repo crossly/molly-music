@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "Molly Music main entry HAP module",
+  "main": "",
+  "author": "Molly Music",
+  "license": "GPL-3.0",
+  "dependencies": {
+    "libmolly_jsvm.so": "file:./src/main/cpp/types/libmolly_jsvm"
+  }
+}
