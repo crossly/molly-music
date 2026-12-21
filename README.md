@@ -18,6 +18,16 @@
 [![ArkUI V2](https://img.shields.io/badge/UI-ArkUI%20%2F%20ArkTS%20V2-FF4D6A?style=flat-square)](https://developer.huawei.com/)
 [![Plugin Engine](https://img.shields.io/badge/Plugin%20VM-Native%20JSVM%20(V8)-1F883D?style=flat-square)](entry/src/main/cpp/)
 
+<br />
+<br />
+
+<a href="https://mart.qabc.net/apps/molly-music">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://mart.qabc.net/badges/qmart-badge-zh-CN-light.svg" />
+    <img alt="在 Qmart 下载 Molly Music 茉莉音乐" src="https://mart.qabc.net/badges/qmart-badge-zh-CN-dark.svg" height="54" />
+  </picture>
+</a>
+
 </div>
 
 > [!IMPORTANT]
