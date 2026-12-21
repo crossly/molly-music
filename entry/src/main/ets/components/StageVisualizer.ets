@@ -157,6 +157,81 @@ const IDLE_SILENCE_THRESHOLD: number = 0.004;
 const IDLE_SETTLE_MIN_SEC: number = 0.8;
 
 /**
+ * Reactive @ComponentV2 active lyric renderer for Flow / Steps / Tilt stages.
+ * Avoids ArkUI V2 parameterized @Builder by-value snapshot freezing so both
+ * line-by-line LRC and word-by-word lyrics advance reliably every frame.
+ */
+@ComponentV2
+struct StageActiveLyric {
+  @Param @Require line: ParsedLyricLine;
+  @Param lineIdx: number = -1;
+  @Param smoothPosMs: number = 0;
+  @Param fontSize: number = 28;
+  @Param textAlign: TextAlign = TextAlign.Center;
+  @Param glowColor: string = '#8CFF486C';
+  @Param maxLinesCount: number = 2;
+  @Param fontFamilyName: string = 'HarmonyOS Sans';
+
+  private wordColor(word: ParsedLyricWord): string {
+    const pos = this.smoothPosMs;
+    if (pos <= word.startMs) {
+      return '#66FFFFFF';
+    }
+    const span = Math.max(90, word.endMs - word.startMs);
+    if (pos >= word.startMs + span) {
+      return '#FFFFFF';
+    }
+    const t = Math.max(0, Math.min(1, (pos - word.startMs) / span));
+    const eased = t * t * (3 - 2 * t);
+    const alpha = Math.round(102 + (255 - 102) * eased);
+    const hex = alpha.toString(16).toUpperCase().padStart(2, '0');
+    return `#${hex}FFFFFF`;
+  }
+
+  build() {
+    if (this.line.words && this.line.words.length > 0) {
+      Text() {
+        ForEach(this.line.words, (w: ParsedLyricWord, wi: number) => {
+          Span(w.text)
+            .fontColor(this.wordColor(w))
+            .fontSize(this.fontSize)
+            .fontWeight(FontWeight.Bold)
+            .fontFamily(this.fontFamilyName)
+        }, (w: ParsedLyricWord, wi: number) => `sw_${this.lineIdx}_${wi}_${w.startMs}`)
+      }
+      .lineHeight(Math.round(this.fontSize * 1.34))
+      .textAlign(this.textAlign)
+      .width('100%')
+      .maxLines(this.maxLinesCount)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .textShadow({
+        radius: 24,
+        color: this.glowColor,
+        offsetX: 0,
+        offsetY: 2
+      })
+    } else {
+      Text(this.line.text)
+        .fontSize(this.fontSize)
+        .fontWeight(FontWeight.Bold)
+        .fontColor('#FFFFFF')
+        .fontFamily(this.fontFamilyName)
+        .lineHeight(Math.round(this.fontSize * 1.34))
+        .textAlign(this.textAlign)
+        .width('100%')
+        .maxLines(this.maxLinesCount)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .textShadow({
+          radius: 24,
+          color: this.glowColor,
+          offsetX: 0,
+          offsetY: 2
+        })
+    }
+  }
+}
+
+/**
  * 120Hz VSync-driven (ArkGraphics2D displaySync + hardware Canvas) Concert Lyric Stage
  * featuring three rebuilt flagship visual worlds with Track-Adaptive Cinematic Palettes,
  * Multi-Band Harmonic Envelopes, and Interactive Tap Ripples:
@@ -531,9 +606,6 @@ export struct StageVisualizer {
   }
 
   private onVsyncFrame(info: displaySync.IntervalInfo): void {
-    if (!this.canvasReady || this.stageWidth <= 0 || this.stageHeight <= 0) {
-      return;
-    }
     let dt = 0.016;
     if (this.lastFrameNs > 0 && info.timestamp > this.lastFrameNs) {
       dt = Math.min(0.05, (info.timestamp - this.lastFrameNs) / 1e9);
@@ -558,7 +630,7 @@ export struct StageVisualizer {
       this.internalSmoothPosMs = this.store.positionMs;
     }
 
-    // Track lyric line & per-word onset pulses
+    // Track lyric line & per-word onset pulses (never gated on canvasReady)
     const lines = this.store.parsedLyrics ? this.store.parsedLyrics.lines : [];
     const nextIdx = findActiveLineIndex(lines, this.internalSmoothPosMs + 60);
     const curWordIdx = this.findActiveWordIndex(lines, nextIdx, this.internalSmoothPosMs);
@@ -593,6 +665,10 @@ export struct StageVisualizer {
           this.vuEnergy = this.internalVuEnergy < IDLE_SILENCE_THRESHOLD ? 0 : this.internalVuEnergy;
         }
       }
+    }
+
+    if (!this.canvasReady || this.stageWidth <= 0 || this.stageHeight <= 0) {
+      return;
     }
 
     // Advance harmonic clock & decay pulses
@@ -1600,22 +1676,6 @@ export struct StageVisualizer {
     return this.store.parsedLyrics?.lang === 'ja' ? 'HarmonyOS Sans JP, HarmonyOS Sans' : 'HarmonyOS Sans';
   }
 
-  private activeWordColor(word: ParsedLyricWord): string {
-    const pos = this.smoothPosMs;
-    if (pos <= word.startMs) {
-      return '#66FFFFFF';
-    }
-    const span = Math.max(90, word.endMs - word.startMs);
-    if (pos >= word.startMs + span) {
-      return '#FFFFFF';
-    }
-    const t = Math.max(0, Math.min(1, (pos - word.startMs) / span));
-    const eased = t * t * (3 - 2 * t);
-    const alpha = Math.round(102 + (255 - 102) * eased);
-    const hex = alpha.toString(16).toUpperCase().padStart(2, '0');
-    return `#${hex}FFFFFF`;
-  }
-
   private trackArtistDisplay(): string {
     const t = this.store.currentTrack;
     if (!t) {
@@ -1629,49 +1689,6 @@ export struct StageVisualizer {
       return this.showStyleSwitcher ? 112 : 78;
     }
     return this.showStyleSwitcher ? 156 : 114;
-  }
-
-  @Builder
-  ActiveLyricText(line: ParsedLyricLine, fontSize: number, align: TextAlign, glowColor: string, maxLinesCount: number) {
-    if (line.words && line.words.length > 0) {
-      Text() {
-        ForEach(line.words, (w: ParsedLyricWord, wi: number) => {
-          Span(w.text)
-            .fontColor(this.activeWordColor(w))
-            .fontSize(fontSize)
-            .fontWeight(FontWeight.Bold)
-            .fontFamily(this.fontFamily())
-        }, (w: ParsedLyricWord, wi: number) => `sw_${this.displayActiveIdx}_${wi}_${w.startMs}`)
-      }
-      .lineHeight(Math.round(fontSize * 1.34))
-      .textAlign(align)
-      .width('100%')
-      .maxLines(maxLinesCount)
-      .textOverflow({ overflow: TextOverflow.Ellipsis })
-      .textShadow({
-        radius: 24,
-        color: glowColor,
-        offsetX: 0,
-        offsetY: 2
-      })
-    } else {
-      Text(line.text)
-        .fontSize(fontSize)
-        .fontWeight(FontWeight.Bold)
-        .fontColor('#FFFFFF')
-        .fontFamily(this.fontFamily())
-        .lineHeight(Math.round(fontSize * 1.34))
-        .textAlign(align)
-        .width('100%')
-        .maxLines(maxLinesCount)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .textShadow({
-          radius: 24,
-          color: glowColor,
-          offsetX: 0,
-          offsetY: 2
-        })
-    }
   }
 
   // ============================================================================
@@ -1694,13 +1711,16 @@ export struct StageVisualizer {
 
       if (this.lineAt(0) !== null) {
         Column({ space: this.compactMode ? 6 : 9 }) {
-          this.ActiveLyricText(
-            this.lineAt(0)!,
-            this.compactMode ? 23 : 29,
-            TextAlign.Center,
-            this.activePalette().glowHex,
-            this.compactMode ? 2 : 3
-          )
+          StageActiveLyric({
+            line: this.lineAt(0)!,
+            lineIdx: this.displayActiveIdx,
+            smoothPosMs: this.smoothPosMs,
+            fontSize: this.compactMode ? 23 : 29,
+            textAlign: TextAlign.Center,
+            glowColor: this.activePalette().glowHex,
+            maxLinesCount: this.compactMode ? 2 : 3,
+            fontFamilyName: this.fontFamily()
+          })
 
           if (this.lineAt(0)!.translation.length > 0) {
             Text(this.lineAt(0)!.translation)
@@ -1826,13 +1846,16 @@ export struct StageVisualizer {
           .alignItems(HorizontalAlign.Center)
 
           Column({ space: this.compactMode ? 4 : 6 }) {
-            this.ActiveLyricText(
-              this.lineAt(0)!,
-              this.compactMode ? 22 : 28,
-              TextAlign.Start,
-              this.activePalette().glowHex,
-              2
-            )
+            StageActiveLyric({
+              line: this.lineAt(0)!,
+              lineIdx: this.displayActiveIdx,
+              smoothPosMs: this.smoothPosMs,
+              fontSize: this.compactMode ? 22 : 28,
+              textAlign: TextAlign.Start,
+              glowColor: this.activePalette().glowHex,
+              maxLinesCount: 2,
+              fontFamilyName: this.fontFamily()
+            })
 
             if (this.lineAt(0)!.translation.length > 0) {
               Text(this.lineAt(0)!.translation)
@@ -1930,13 +1953,16 @@ export struct StageVisualizer {
 
         if (this.lineAt(0) !== null) {
           Column({ space: this.compactMode ? 6 : 8 }) {
-            this.ActiveLyricText(
-              this.lineAt(0)!,
-              this.compactMode ? 23 : 30,
-              TextAlign.Start,
-              this.activePalette().glowHex,
-              2
-            )
+            StageActiveLyric({
+              line: this.lineAt(0)!,
+              lineIdx: this.displayActiveIdx,
+              smoothPosMs: this.smoothPosMs,
+              fontSize: this.compactMode ? 23 : 30,
+              textAlign: TextAlign.Start,
+              glowColor: this.activePalette().glowHex,
+              maxLinesCount: 2,
+              fontFamilyName: this.fontFamily()
+            })
 
             // Metallic gradient cinema accent bar + translation
             Row({ space: 10 }) {
