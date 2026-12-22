@@ -1,6 +1,6 @@
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
-import { AudioQuality, StreamInfo } from '../model/MusicModels';
+import { AudioQuality, StreamInfo, isHighTierQualityToken } from '../model/MusicModels';
 import { extractHostname } from '../plugin/RequestHeadersEngine';
 
 export interface CachedSong {
@@ -8,6 +8,9 @@ export interface CachedSong {
   source: string;
   trackId: string;
   quality: AudioQuality;
+  rawQuality: string;
+  codec: string;
+  label: string;
   type: string;
   bitRate: number;
   size: number;
@@ -20,6 +23,9 @@ interface CacheMetaDisk {
   source: string;
   trackId: string;
   quality: AudioQuality;
+  rawQuality?: string;
+  codec?: string;
+  label?: string;
   type: string;
   bitRate: number;
   size: number;
@@ -37,6 +43,9 @@ interface CacheIndexEntry {
   source: string;
   trackId: string;
   quality: AudioQuality;
+  rawQuality: string;
+  codec: string;
+  label: string;
   type: string;
   bitRate: number;
   size: number;
@@ -63,7 +72,8 @@ function qualityRank(q: AudioQuality): number {
 function normalizeExt(streamType: string): string {
   const lower = streamType.trim().toLowerCase();
   if (lower === 'flac' || lower === 'mp3' || lower === 'ogg' ||
-      lower === 'wav' || lower === 'm4a' || lower === 'aac' || lower === 'opus') {
+      lower === 'wav' || lower === 'm4a' || lower === 'mp4' ||
+      lower === 'aac' || lower === 'opus') {
     return lower;
   }
   return 'mp3';
@@ -98,7 +108,8 @@ function hashKey(source: string, trackId: string): string {
 
 function resolveQualityFromStream(stream: StreamInfo): AudioQuality {
   const q = (stream.quality || '').toLowerCase();
-  if (q === 'lossless' || stream.type.toLowerCase() === 'flac' || stream.type.toLowerCase() === 'wav') {
+  const t = stream.type.toLowerCase();
+  if (isHighTierQualityToken(q) || t === 'flac' || t === 'wav') {
     return 'lossless';
   }
   if (q === 'standard') {
@@ -204,6 +215,9 @@ export class SongCache {
           source: typeof meta.source === 'string' ? meta.source : '',
           trackId: typeof meta.trackId === 'string' ? meta.trackId : '',
           quality: q,
+          rawQuality: typeof meta.rawQuality === 'string' ? meta.rawQuality : q,
+          codec: typeof meta.codec === 'string' ? meta.codec : '',
+          label: typeof meta.label === 'string' ? meta.label : '',
           type: typeof meta.type === 'string' ? meta.type : 'mp3',
           bitRate: typeof meta.bitRate === 'number' && Number.isFinite(meta.bitRate) ? meta.bitRate : 0,
           size: st.size,
@@ -313,6 +327,9 @@ export class SongCache {
         source: entry.source,
         trackId: entry.trackId,
         quality: entry.quality,
+        rawQuality: entry.rawQuality,
+        codec: entry.codec,
+        label: entry.label,
         type: entry.type,
         bitRate: entry.bitRate,
         size: entry.size,
@@ -361,6 +378,9 @@ export class SongCache {
         source: entry.source,
         trackId: entry.trackId,
         quality: entry.quality,
+        rawQuality: entry.rawQuality,
+        codec: entry.codec,
+        label: entry.label,
         type: entry.type,
         bitRate: entry.bitRate,
         size: entry.size,
@@ -553,6 +573,9 @@ export class SongCache {
         source: source,
         trackId: trackId,
         quality: quality,
+        rawQuality: stream.quality || quality,
+        codec: stream.codec || '',
+        label: stream.label || '',
         type: ext,
         bitRate: stream.bitRate || 0,
         size: buf.byteLength,
@@ -576,6 +599,9 @@ export class SongCache {
         source: source,
         trackId: trackId,
         quality: quality,
+        rawQuality: stream.quality || quality,
+        codec: stream.codec || '',
+        label: stream.label || '',
         type: ext,
         bitRate: disk.bitRate,
         size: disk.size,
@@ -651,6 +677,23 @@ export class SongCache {
   getCacheSizeBytes(): number {
     this.ensureIndex();
     return this.totalBytes;
+  }
+
+  clearSource(source: string): void {
+    if (!source) {
+      return;
+    }
+    this.cancelPrefetch();
+    this.ensureIndex();
+    const toRemove: string[] = [];
+    this.index.forEach((entry: CacheIndexEntry, key: string) => {
+      if (entry.source === source && !this.isPinned(entry.audioPath)) {
+        toRemove.push(key);
+      }
+    });
+    for (let i = 0; i < toRemove.length; i++) {
+      this.removeIndexEntry(toRemove[i], true);
+    }
   }
 
   clearAll(): void {

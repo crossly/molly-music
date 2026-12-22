@@ -594,6 +594,9 @@ struct CassetteDeckCard {
   @Param trackName: string = '';
   @Param artistName: string = '';
   @Param isLossless: boolean = false;
+  @Param qualityLabel: string = '';
+  @Param isSpatial: boolean = false;
+  @Param isHiRes: boolean = false;
   @Param progressRatio: number = 0.18;
   @Param shouldSpin: boolean = false;
   @Param active: boolean = true;
@@ -799,10 +802,14 @@ struct CassetteDeckCard {
             }
             .width('100%')
 
-            Text(this.isLossless ? 'HI-RES' : 'STEREO')
+            Text(this.qualityLabel.length > 0
+              ? (this.qualityLabel === 'HQ' || this.qualityLabel === 'STANDARD' ? 'STEREO' : this.qualityLabel)
+              : (this.isLossless ? 'LOSSLESS' : 'STEREO'))
               .fontSize(Math.max(8, Math.round(9.5 * this.scaleFactor())))
               .fontWeight(FontWeight.Bold)
-              .fontColor(ThemeTokens.ACCENT_DARK)
+              .fontColor(this.isSpatial
+                ? '#7AE7FF'
+                : (this.isHiRes ? '#FFD37A' : ThemeTokens.ACCENT_DARK))
               .letterSpacing(this.scaleFactor() < 0.78 ? 0.8 : 1.4)
               .maxLines(1)
           }
@@ -1315,6 +1322,9 @@ export struct NowPlayingSheet {
             ? (artistsDisplay(this.store.currentTrack.artists) || this.store.currentTrack.album?.name || '')
             : '',
           isLossless: this.store.isLossless,
+          qualityLabel: this.store.qualityLabel,
+          isSpatial: this.store.isSpatial,
+          isHiRes: this.store.isHiRes,
           progressRatio: this.tapeProgressRatio(),
           shouldSpin: this.isArtworkVisible() && this.store.isPlaying,
           active: this.isArtworkVisible(),
@@ -1429,20 +1439,31 @@ export struct NowPlayingSheet {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
 
-            if (this.store.isLossless || this.store.currentQuality.length > 0) {
+            if (this.store.qualityLabel.length > 0 || this.store.isLossless || this.store.currentQuality.length > 0) {
               Stack({ alignContent: Alignment.Center }) {
-                Text(this.store.isLossless ? 'LOSSLESS' : this.store.currentQuality.toUpperCase())
+                Text(this.store.qualityLabel.length > 0
+                  ? this.store.qualityLabel
+                  : (this.store.isLossless ? 'LOSSLESS' : this.store.currentQuality.toUpperCase()))
                   .fontSize(ThemeTokens.FONT_MICRO)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(ThemeTokens.ACCENT_DARK)
+                  .fontColor(this.store.isSpatial
+                    ? '#7AE7FF'
+                    : (this.store.isHiRes ? '#FFD37A' : ThemeTokens.ACCENT_DARK))
                   .letterSpacing(0.6)
                   .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                  .backgroundColor('#28FF4D6A')
+                  .backgroundColor(this.store.isSpatial
+                    ? '#2838C8FF'
+                    : (this.store.isHiRes ? '#28FFB84D' : '#28FF4D6A'))
               }
               .borderRadius(ThemeTokens.RADIUS_PILL)
               .clip(true)
               .backgroundColor('#1EFFFFFF')
-              .border({ width: 0.8, color: '#38FFFFFF' })
+              .border({
+                width: 0.8,
+                color: this.store.isSpatial
+                  ? '#667AE7FF'
+                  : (this.store.isHiRes ? '#66FFD37A' : '#38FFFFFF')
+              })
             }
           }
           .width('100%')
@@ -1987,6 +2008,9 @@ export struct NowPlayingSheet {
                       ? (artistsDisplay(this.store.currentTrack.artists) || this.store.currentTrack.album?.name || '')
                       : '',
                     isLossless: this.store.isLossless,
+          qualityLabel: this.store.qualityLabel,
+          isSpatial: this.store.isSpatial,
+          isHiRes: this.store.isHiRes,
                     progressRatio: this.tapeProgressRatio(),
                     shouldSpin: this.store.nowPlayingOpen && this.hoverTopMode === 'vinyl' && this.store.isPlaying,
                     active: this.store.nowPlayingOpen && this.hoverTopMode === 'vinyl',

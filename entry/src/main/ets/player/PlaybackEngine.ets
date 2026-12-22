@@ -1,4 +1,5 @@
 import { audio } from '@kit.AudioKit';
+import { avSession } from '@kit.AVSessionKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
@@ -16,7 +17,8 @@ import {
   RepeatMode,
   Station,
   StreamInfo,
-  Track
+  Track,
+  resolveQualityBadge
 } from '../model/MusicModels';
 import { AVSessionManager } from './AVSessionManager';
 import { createEmptyParsedLyrics, parseLyrics } from './LyricsParser';
@@ -39,6 +41,10 @@ export interface PlaybackSnapshot {
   radioName: string;
   currentQuality: string;
   isLossless: boolean;
+  qualityLabel: string;
+  isHiRes: boolean;
+  isSpatial: boolean;
+  isAudioVivid: boolean;
 }
 
 export interface PlaybackListener {
@@ -110,10 +116,15 @@ export class PlaybackEngine {
   private playbackError: string = '';
   private currentQuality: string = '';
   private isLossless: boolean = false;
+  private qualityLabel: string = '';
+  private isHiRes: boolean = false;
+  private isSpatial: boolean = false;
+  private isAudioVivid: boolean = false;
 
   // Audio settings
   private quality: AudioQuality = 'high';
   private volume: number = 0.85;
+  private useSystemVolume: boolean = false;
   private normalize: boolean = true;
   private cacheMB: number = 2048;
   private trackGain: number = 0;
@@ -224,6 +235,18 @@ export class PlaybackEngine {
     this.applyEffectiveVolume();
   }
 
+  setUseSystemVolume(enabled: boolean): void {
+    if (this.useSystemVolume === enabled) {
+      return;
+    }
+    this.useSystemVolume = enabled;
+    this.applyEffectiveVolume();
+  }
+
+  isRemoteMode(): boolean {
+    return this.activeRemoteSourceId.length > 0;
+  }
+
   syncFavoriteState(): void {
     const track = this.getCurrentTrack();
     this.avSession.updatePlaybackState(
@@ -263,7 +286,11 @@ export class PlaybackEngine {
       repeat: this.repeat,
       radioName: this.radioName,
       currentQuality: this.currentQuality,
-      isLossless: this.isLossless
+      isLossless: this.isLossless,
+      qualityLabel: this.qualityLabel,
+      isHiRes: this.isHiRes,
+      isSpatial: this.isSpatial,
+      isAudioVivid: this.isAudioVivid
     };
   }
 
@@ -285,7 +312,9 @@ export class PlaybackEngine {
   }
 
   private computeEffectiveVolume(): number {
-    const base = this.volume * this.volume;
+    // When synced with HarmonyOS system hardware volume via AVVolumePanel,
+    // avoid double-attenuating audio in AVPlayer (apply only ReplayGain normalization).
+    const base = this.useSystemVolume ? 1.0 : (this.volume * this.volume);
     if (!this.normalize) {
       return this.clamp01(base);
     }
@@ -975,6 +1004,10 @@ export class PlaybackEngine {
     this.trackPeak = 0;
     this.currentQuality = '';
     this.isLossless = false;
+    this.qualityLabel = '';
+    this.isHiRes = false;
+    this.isSpatial = false;
+    this.isAudioVivid = false;
     this.pendingAutoPlay = autoPlay;
     this.lastRequestedAutoPlay = autoPlay;
     this.pendingSeekMs = safeSeekMs > 0 ? safeSeekMs : -1;
@@ -1031,8 +1064,28 @@ export class PlaybackEngine {
       if (cached !== null) {
         this.trackGain = cached.gain;
         this.trackPeak = cached.peak;
-        this.currentQuality = cached.quality;
-        this.isLossless = cached.quality === 'lossless' || cached.type === 'flac' || cached.type === 'wav';
+        const cachedRawQuality = cached.rawQuality.length > 0 ? cached.rawQuality : cached.quality;
+        const cachedBadge = resolveQualityBadge(
+          cachedRawQuality,
+          cached.type,
+          cached.bitRate,
+          cached.codec,
+          cached.label
+        );
+        this.currentQuality = cachedRawQuality;
+        this.isLossless = cachedBadge.isLossless;
+        this.qualityLabel = cachedBadge.label;
+        this.isHiRes = cachedBadge.isHiRes;
+        this.isSpatial = cachedBadge.isSpatial;
+        this.isAudioVivid = cachedBadge.isAudioVivid;
+        this.emitState();
+        this.avSession.updateMetadata(
+          track,
+          this.durationMs,
+          this.isAudioVivid ? avSession.DisplayTag.TAG_AUDIO_VIVID : 0
+        ).catch(() => {
+          // Best-effort metadata update
+        });
         await this.loadLocalFileIntoPlayer(cached.path, seq);
         this.prefetchNextTrack(seq);
         return;
@@ -1049,9 +1102,28 @@ export class PlaybackEngine {
 
       this.trackGain = stream.gain || 0;
       this.trackPeak = stream.peak || 0;
-      const lowerType = (stream.type || '').toLowerCase();
-      this.currentQuality = stream.quality || this.quality;
-      this.isLossless = this.currentQuality === 'lossless' || lowerType === 'flac' || lowerType === 'wav';
+      const rawQuality = stream.quality || this.quality;
+      const badge = resolveQualityBadge(
+        rawQuality,
+        stream.type || '',
+        stream.bitRate || 0,
+        stream.codec || '',
+        stream.label || ''
+      );
+      this.currentQuality = rawQuality;
+      this.isLossless = badge.isLossless;
+      this.qualityLabel = badge.label;
+      this.isHiRes = badge.isHiRes;
+      this.isSpatial = badge.isSpatial;
+      this.isAudioVivid = badge.isAudioVivid;
+      this.emitState();
+      this.avSession.updateMetadata(
+        track,
+        this.durationMs,
+        this.isAudioVivid ? avSession.DisplayTag.TAG_AUDIO_VIVID : 0
+      ).catch(() => {
+        // Best-effort metadata update
+      });
 
       if (stream.url.startsWith('file://')) {
         const localPath = stream.url.substring('file://'.length);
@@ -1072,6 +1144,8 @@ export class PlaybackEngine {
         size: stream.size,
         peak: stream.peak,
         gain: stream.gain,
+        codec: stream.codec,
+        label: stream.label,
         headers: mergedHeaders !== null ? mergedHeaders : undefined
       };
       const cacheSource = track.source;
@@ -1204,7 +1278,11 @@ export class PlaybackEngine {
         if (Number.isFinite(player.duration) && player.duration > 0) {
           this.durationMs = player.duration;
           const track = this.getCurrentTrack();
-          this.avSession.updateMetadata(track, this.durationMs).catch(() => {
+          this.avSession.updateMetadata(
+            track,
+            this.durationMs,
+            this.isAudioVivid ? avSession.DisplayTag.TAG_AUDIO_VIVID : 0
+          ).catch(() => {
             // Best-effort metadata update
           });
         }
@@ -2016,6 +2094,10 @@ export class PlaybackEngine {
     this.playbackError = '';
     this.currentQuality = '';
     this.isLossless = false;
+    this.qualityLabel = '';
+    this.isHiRes = false;
+    this.isSpatial = false;
+    this.isAudioVivid = false;
     this.clearFade();
     this.clearPendingCacheTimer();
     this.songCache.cancelPrefetch();

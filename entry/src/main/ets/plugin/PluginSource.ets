@@ -292,6 +292,13 @@ export class PluginSource implements MusicSource {
     }
   }
 
+  async verifyLoadAsync(): Promise<void> {
+    await this.vm.ensureStartedAsync();
+    if (!this.enabledFlag) {
+      this.vm.close();
+    }
+  }
+
   setEnabled(enabled: boolean): void {
     this.enabledFlag = enabled;
     if (!enabled) {
@@ -744,6 +751,12 @@ export class PluginSource implements MusicSource {
     if (parsed.gain !== undefined) {
       info.gain = parsed.gain;
     }
+    if (typeof parsed.codec === 'string' && parsed.codec.trim().length > 0) {
+      info.codec = parsed.codec.trim().substring(0, 32);
+    }
+    if (typeof parsed.label === 'string' && parsed.label.trim().length > 0) {
+      info.label = parsed.label.trim().substring(0, 24);
+    }
     if (mergedHeaders !== undefined) {
       info.headers = mergedHeaders;
     }
@@ -778,6 +791,8 @@ export class PluginSource implements MusicSource {
           lowerUrl.indexOf('mime=audio/webm') >= 0
         ) {
           info.type = 'opus';
+        } else if (lowerUrl.indexOf('.mp4') >= 0) {
+          info.type = 'mp4';
         } else if (lowerUrl.indexOf('.flac') >= 0) {
           info.type = 'flac';
         }

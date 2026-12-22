@@ -43,9 +43,18 @@ const LOG_TAG = 'PluginVM';
 const VM_MEMORY_LIMIT_MB = 128;
 export const DEFAULT_CALL_TIMEOUT_MS = 60 * 1000;
 export const SIGN_IN_TIMEOUT_MS = 5 * 60 * 1000;
+const VERIFY_LOAD_TIMEOUT_MS = 15 * 1000;
+
+let nextVmInstanceSeq: number = 1;
 
 interface PendingCall {
   resolve: (json: string) => void;
+  reject: (err: MusicError) => void;
+  timerId: number;
+}
+
+interface PendingCreate {
+  resolve: () => void;
   reject: (err: MusicError) => void;
   timerId: number;
 }
@@ -62,6 +71,7 @@ export class PluginVM implements PluginWorkerListener {
   private settingsMap: Map<string, string> = new Map<string, string>();
   private storageMap: Map<string, string> = new Map<string, string>();
   private pendingCalls: Map<number, PendingCall> = new Map<number, PendingCall>();
+  private pendingCreate: PendingCreate | null = null;
   private activeRedirectCancels: Set<RedirectCancelHandle> = new Set<RedirectCancelHandle>();
 
   private vmId: string = '';
@@ -214,7 +224,7 @@ export class PluginVM implements PluginWorkerListener {
     }
     this.generation++;
     const currentGen = this.generation;
-    const currentVmId = `molly_${this.manifest.id}_${currentGen}`;
+    const currentVmId = `molly_${this.manifest.id}_${nextVmInstanceSeq++}_${currentGen}`;
     this.vmId = currentVmId;
 
     const settingsObj: Record<string, string> = {};
@@ -252,6 +262,52 @@ export class PluginVM implements PluginWorkerListener {
     }
     this.started = true;
     this.lastUsedAt = Date.now();
+  }
+
+  ensureStartedAsync(timeoutMs: number = VERIFY_LOAD_TIMEOUT_MS): Promise<void> {
+    if (this.started) {
+      this.lastUsedAt = Date.now();
+      if (this.pendingCreate !== null) {
+        return new Promise<void>((resolve, reject) => {
+          const prev = this.pendingCreate!;
+          this.pendingCreate = {
+            resolve: () => {
+              prev.resolve();
+              resolve();
+            },
+            reject: (err: MusicError) => {
+              prev.reject(err);
+              reject(err);
+            },
+            timerId: prev.timerId
+          };
+        });
+      }
+      return Promise.resolve();
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      const timerId = setTimeout(() => {
+        if (this.pendingCreate !== null && this.pendingCreate.timerId === timerId) {
+          this.pendingCreate = null;
+          const msg = `Plugin "${this.manifest.id}" timed out while loading`;
+          this.resetInternal(msg, true);
+          reject(new MusicError('timeout', msg));
+        }
+      }, timeoutMs);
+
+      this.pendingCreate = { resolve, reject, timerId };
+      try {
+        this.ensureStarted();
+      } catch (e) {
+        clearTimeout(timerId);
+        this.pendingCreate = null;
+        const err = e instanceof Error
+          ? new MusicError('unknown', e.message)
+          : new MusicError('unknown', String(e));
+        reject(err);
+      }
+    });
   }
 
   call(
@@ -326,6 +382,11 @@ export class PluginVM implements PluginWorkerListener {
             this.manifest.id, errMsg);
           this.callbacks.onLog(this.manifest.id, 'error', errMsg);
           this.resetInternal(errMsg, false);
+        } else if (this.pendingCreate !== null) {
+          const createdEntry = this.pendingCreate;
+          this.pendingCreate = null;
+          clearTimeout(createdEntry.timerId);
+          createdEntry.resolve();
         }
         break;
 
@@ -454,6 +515,13 @@ export class PluginVM implements PluginWorkerListener {
       } catch (_) {
         // ignore
       }
+    }
+
+    if (this.pendingCreate !== null) {
+      const createdEntry = this.pendingCreate;
+      this.pendingCreate = null;
+      clearTimeout(createdEntry.timerId);
+      createdEntry.reject(new MusicError('unavailable', reason));
     }
 
     const pendingList: PendingCall[] = [];

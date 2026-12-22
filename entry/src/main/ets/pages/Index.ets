@@ -1,3 +1,4 @@
+import { AVVolumePanel } from '@kit.AudioKit';
 import { NavItem, Playlist, SourceInfo } from '../model/MusicModels';
 import { DetailRoute, MainTab } from '../store/AppStoreContract';
 import { ThemeTokens } from '../common/ThemeTokens';
@@ -1151,6 +1152,14 @@ struct Index {
         .hitTestBehavior(HitTestMode.None)
         .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -12 })))
       }
+      // 7. System hardware volume bridge (hidden, drives device media volume on slider/mute interaction)
+      AVVolumePanel({
+        volumeLevel: this.store.systemVolumePanelLevel,
+        volumeParameter: { position: { x: -1000, y: -1000 } }
+      })
+        .width(0)
+        .height(0)
+        .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
     .height('100%')

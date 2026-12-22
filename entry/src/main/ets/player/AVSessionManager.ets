@@ -184,7 +184,7 @@ export class AVSessionManager {
     }
   }
 
-  async updateMetadata(track: Track | null, durationMs: number): Promise<void> {
+  async updateMetadata(track: Track | null, durationMs: number, displayTags: number = 0): Promise<void> {
     if (this.destroyed || !this.session || !track) {
       return;
     }
@@ -202,6 +202,9 @@ export class AVSessionManager {
         album: albumName,
         duration: Math.max(0, Math.round(safeDur))
       };
+      if (displayTags > 0) {
+        metadata.displayTags = displayTags;
+      }
       if (cover.length > 0 && (cover.startsWith('http://') || cover.startsWith('https://'))) {
         metadata.mediaImage = cover;
       }

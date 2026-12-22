@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.1.3 (2026-12-22)
+
+### 新增（Features）
+- **通用音质、编码与空间音频透传（全插件适用）**：向后兼容扩展 `StreamInfo`（可选 `codec`、`label`）并新增统一解析器 `resolveQualityBadge()`，自动兼容 `kbps` / `bps` 两种码率单位，为华为音乐、网易云、QQ 音乐等所有插件统一识别并透传 `AUDIO VIVID`、`SPATIAL`、`DOLBY`、`MASTER`、`HI-RES`、`LOSSLESS`、`HQ`、`STANDARD` 音质标识。
+- **全场景音质徽章与系统播控角标联动**：播放页标题区、宽屏与窄屏底部迷你播放条（精简展示 `VIVID` / `SPATIAL` / `MASTER` / `HR` / `SQ`）及磁带机带面统一展示真实音质并区分青色（空间音频）/ 琥珀金（Hi-Res/Master）/ 玫瑰红（Lossless）玻璃配色；播放 Audio Vivid 资源时同步点亮系统播控中心 `avSession.DisplayTag.TAG_AUDIO_VIVID` 角标。
+- **应用内音量条与系统物理音量键双向同步**：启动时静默读取系统 `MEDIA` 音量并订阅 `volumeChange` 实时联动滑块；通过隐藏的官方 `@kit.AudioKit` `AVVolumePanel` 将滑块与静音操作反向同步至系统媒体音量（冷启动不弹窗、零私有 API），同时取消本地 `AVPlayer` 二次衰减（仅保留 ReplayGain 响度均衡），远端投播模式维持独立 `remoteVolume` 控制。
+
+### 修复（Fixes）
+- **修复插件页更新插件后不自动重载的问题**：
+  - `PluginVM` 新增全局递增实例序号生成唯一 `vmId`，杜绝新旧 VM 异步回调与销毁事件串扰；新增 `ensureStartedAsync()`（15s 超时）等待 Worker 返回 `created` 确认；
+  - `PluginManager` 与 `PluginSource` 在清理旧备份前清除更新标记并 `await verifyLoadAsync()`；
+  - `PluginsTab` 的 `ForEach` 键纳入版本号，更新后版本号、图标与设置项立即刷新；
+  - `AppStore` 区分当前/非当前音源更新策略：更新当前音源立即重载，更新非当前音源仅刷新账号状态，不再打断当前播放。
+- **修复 `mp4` 音频流被缓存重命名为 `.mp3` 及切换音质命中旧缓存**：`SongCache` 白名单放行 `mp4` 并持久化 `rawQuality` / `codec` / `label` 元数据；新增 `clearSource()`，在任意插件切换 `quality` 覆盖设置时自动清理该音源未占用的旧缓存。
+- **修复退出应用时账号状态徽章偶发未落盘**：`AppStore.destroy()` 中同步冲刷待执行的 `plugin-accounts.json` 防抖写入定时器。
+
 ## v0.1.2 (2026-12-22)
 
 ### 架构与性能优化（Performance & Architecture）

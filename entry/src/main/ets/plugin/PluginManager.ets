@@ -199,7 +199,8 @@ export class PluginManager {
       if (loaded === null) {
         throw new Error(`Installed plugin "${pluginId}" could not be loaded`);
       }
-      loaded.verifyLoad();
+      loaded.setUpdateVersion('');
+      await loaded.verifyLoadAsync();
     } catch (e) {
       if (loaded !== null) {
         try {

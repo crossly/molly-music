@@ -1506,7 +1506,7 @@ export struct PluginsTab {
                   })
                 }
                 .width('100%')
-              }, (src: SourceInfo) => `inst_${src.id}`)
+              }, (src: SourceInfo) => `inst_${src.id}_${src.installedVersion || src.version}_${src.version}`)
             }
             .width('100%')
             .borderRadius(ThemeTokens.RADIUS_LG)

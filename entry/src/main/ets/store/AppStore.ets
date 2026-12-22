@@ -1,4 +1,5 @@
 import { ConfigurationConstant, common } from '@kit.AbilityKit';
+import { audio } from '@kit.AudioKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { I18n } from '../common/I18n';
 import { LocalMusicSource } from '../local/LocalMusicSource';
@@ -192,6 +193,11 @@ export class AppStore {
   @Trace radioName: string = '';
   @Trace currentQuality: string = '';
   @Trace isLossless: boolean = false;
+  @Trace qualityLabel: string = '';
+  @Trace isHiRes: boolean = false;
+  @Trace isSpatial: boolean = false;
+  @Trace isAudioVivid: boolean = false;
+  @Trace systemVolumePanelLevel: number | undefined = undefined;
   @Trace parsedLyrics: ParsedLyrics = createEmptyParsedLyrics();
   @Trace lyricsLoading: boolean = false;
   @Trace activeLyricIndex: number = -1;
@@ -257,6 +263,13 @@ export class AppStore {
   private pendingWebSignInResolve: ((cookie: string) => void) | null = null;
   private pendingWebSignInReject: ((err: Error) => void) | null = null;
   private homeCache: Map<string, Browse> = new Map<string, Browse>();
+  private audioVolumeManager: audio.AudioVolumeManager | null = null;
+  private volumeChangeCallback: ((event: audio.VolumeEvent) => void) | null = null;
+  private systemVolumeMin: number = 0;
+  private systemVolumeMax: number = 15;
+  private systemVolumeLevel: number = -1;
+  private systemVolumeActive: boolean = false;
+  private volumePanelResetTimer: number = -1;
 
   /**
    * Synchronous < 2ms startup shell called in EntryAbility.onCreate().
@@ -379,6 +392,7 @@ export class AppStore {
       loadedSettings.normalize,
       loadedSettings.cacheMB
     );
+    this.initSystemVolumeSync();
 
     await Promise.all([
       this.pluginManager.init().catch((err: Error) => {
@@ -574,6 +588,10 @@ export class AppStore {
     this.radioName = snapshot.radioName;
     this.currentQuality = snapshot.currentQuality;
     this.isLossless = snapshot.isLossless;
+    this.qualityLabel = snapshot.qualityLabel;
+    this.isHiRes = snapshot.isHiRes;
+    this.isSpatial = snapshot.isSpatial;
+    this.isAudioVivid = snapshot.isAudioVivid;
 
     const nextIdx = findActiveLineIndex(this.parsedLyrics.lines, snapshot.positionMs);
     if (nextIdx !== this.activeLyricIndex) {
@@ -971,6 +989,38 @@ export class AppStore {
     }
   }
 
+  private persistPluginAccountsSync(): void {
+    if (!this.context) {
+      return;
+    }
+    const targetPath = `${this.context.filesDir}/${PLUGIN_ACCOUNTS_FILE}`;
+    const partPath = `${targetPath}.part`;
+    let file: fs.File | null = null;
+    try {
+      const payload = JSON.stringify(this.pluginAccounts);
+      file = fs.openSync(partPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      fs.writeSync(file.fd, payload);
+      fs.closeSync(file);
+      file = null;
+      fs.renameSync(partPath, targetPath);
+    } catch (_) {
+      if (file !== null) {
+        try {
+          fs.closeSync(file);
+        } catch (_c) {
+          // ignore
+        }
+      }
+      try {
+        if (fs.accessSync(partPath)) {
+          fs.unlinkSync(partPath);
+        }
+      } catch (_u) {
+        // ignore
+      }
+    }
+  }
+
   private schedulePersistPluginAccounts(): void {
     if (this.destroyed || !this.context) {
       return;
@@ -978,37 +1028,12 @@ export class AppStore {
     if (this.accountsPersistTimer !== -1) {
       clearTimeout(this.accountsPersistTimer);
     }
-    const targetPath = `${this.context.filesDir}/${PLUGIN_ACCOUNTS_FILE}`;
     this.accountsPersistTimer = setTimeout(() => {
       this.accountsPersistTimer = -1;
       if (this.destroyed) {
         return;
       }
-      const partPath = `${targetPath}.part`;
-      let file: fs.File | null = null;
-      try {
-        const payload = JSON.stringify(this.pluginAccounts);
-        file = fs.openSync(partPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-        fs.writeSync(file.fd, payload);
-        fs.closeSync(file);
-        file = null;
-        fs.renameSync(partPath, targetPath);
-      } catch (_) {
-        if (file !== null) {
-          try {
-            fs.closeSync(file);
-          } catch (_c) {
-            // ignore
-          }
-        }
-        try {
-          if (fs.accessSync(partPath)) {
-            fs.unlinkSync(partPath);
-          }
-        } catch (_u) {
-          // ignore
-        }
-      }
+      this.persistPluginAccountsSync();
     }, 300);
   }
 
@@ -1455,14 +1480,87 @@ export class AppStore {
     }
   }
 
+  private initSystemVolumeSync(): void {
+    try {
+      const manager = audio.getAudioManager().getVolumeManager();
+      const group = manager.getVolumeGroupManagerSync(audio.DEFAULT_VOLUME_GROUP_ID);
+      const minV = group.getMinVolumeSync(audio.AudioVolumeType.MEDIA);
+      const maxV = group.getMaxVolumeSync(audio.AudioVolumeType.MEDIA);
+      const curV = group.getVolumeSync(audio.AudioVolumeType.MEDIA);
+      if (maxV > minV) {
+        this.systemVolumeMin = minV;
+        this.systemVolumeMax = maxV;
+        this.systemVolumeLevel = Math.max(minV, Math.min(maxV, curV));
+        this.systemVolumeActive = true;
+        this.audioVolumeManager = manager;
+        if (this.engine) {
+          this.engine.setUseSystemVolume(true);
+        }
+        const norm = (this.systemVolumeLevel - minV) / (maxV - minV);
+        const synced = cloneSettings(this.settings);
+        synced.volume = Math.max(0, Math.min(1, norm));
+        this.settings = synced;
+
+        const cb: (event: audio.VolumeEvent) => void = (event: audio.VolumeEvent) => {
+          if (this.destroyed || !event || event.volumeType !== audio.AudioVolumeType.MEDIA) {
+            return;
+          }
+          const level = Math.max(this.systemVolumeMin, Math.min(this.systemVolumeMax, event.volume));
+          this.systemVolumeLevel = level;
+          const range = this.systemVolumeMax - this.systemVolumeMin;
+          if (range > 0) {
+            const nextNorm = Math.max(0, Math.min(1, (level - this.systemVolumeMin) / range));
+            if (Math.abs(nextNorm - this.settings.volume) > 0.005) {
+              const nextSettings = cloneSettings(this.settings);
+              nextSettings.volume = nextNorm;
+              this.settings = nextSettings;
+            }
+          }
+          // Clear panel prop on next tick so sliding back to the same level later always fires an update
+          if (this.volumePanelResetTimer !== -1) {
+            clearTimeout(this.volumePanelResetTimer);
+          }
+          this.volumePanelResetTimer = setTimeout(() => {
+            this.volumePanelResetTimer = -1;
+            if (!this.destroyed) {
+              this.systemVolumePanelLevel = undefined;
+            }
+          }, 0);
+        };
+        this.volumeChangeCallback = cb;
+        manager.on('volumeChange', cb);
+      }
+    } catch (_) {
+      this.systemVolumeActive = false;
+      if (this.engine) {
+        this.engine.setUseSystemVolume(false);
+      }
+    }
+  }
+
   setVolume(vol: number, persist: boolean = true): void {
     const clamped = Math.max(0, Math.min(1, Number.isFinite(vol) ? vol : 0.85));
+    const isRemote = this.engine !== null && this.engine.isRemoteMode();
     if (this.engine) {
       this.engine.setVolume(clamped);
     }
     const nextSettings = cloneSettings(this.settings);
     nextSettings.volume = clamped;
     this.settings = nextSettings;
+    if (this.systemVolumeActive && !isRemote) {
+      const range = this.systemVolumeMax - this.systemVolumeMin;
+      if (range > 0) {
+        const targetLevel = Math.max(
+          this.systemVolumeMin,
+          Math.min(this.systemVolumeMax, Math.round(this.systemVolumeMin + clamped * range))
+        );
+        if (targetLevel !== this.systemVolumeLevel || persist) {
+          this.systemVolumeLevel = targetLevel;
+          this.systemVolumePanelLevel = targetLevel;
+        }
+      }
+      return;
+    }
     if (!persist) {
       return;
     }
@@ -1977,11 +2075,16 @@ export class AppStore {
       this.commitSettings(nextSettings);
       this.pluginManager.setDisabledIds(nextSettings.disabledPlugins);
 
+      const wasActive = this.activeSourceId === installed.id;
       this.installModal = createEmptyInstallModal();
       this.homeCache.delete(installed.id);
       this.rebuildSourcesList();
       this.showToast(`${installed.info().name} ${I18n.t('common.done')}`);
-      await this.switchSource(installed.id);
+      if (!pending.isUpdate || wasActive) {
+        await this.switchSource(installed.id);
+      } else if (installed.can('account')) {
+        await this.refreshPluginAccount(installed.id);
+      }
     } catch (err) {
       this.installModal = {
         visible: true,
@@ -2174,6 +2277,10 @@ export class AppStore {
     }
     await src.setSetting(key, value);
     this.homeCache.delete(pluginId);
+    if (key === 'quality' && this.songCache) {
+      this.songCache.clearSource(pluginId);
+      this.cacheSizeBytes = this.songCache.getCacheSizeBytes();
+    }
     if (this.activeSourceId === pluginId) {
       this.needsSetup = false;
       this.setupReason = '';
@@ -2462,6 +2569,7 @@ export class AppStore {
     if (this.accountsPersistTimer !== -1) {
       clearTimeout(this.accountsPersistTimer);
       this.accountsPersistTimer = -1;
+      this.persistPluginAccountsSync();
     }
     if (this.volumePersistTimer !== -1) {
       clearTimeout(this.volumePersistTimer);
@@ -2470,6 +2578,21 @@ export class AppStore {
         this.settingsStore.save(this.settings);
       }
     }
+    if (this.volumePanelResetTimer !== -1) {
+      clearTimeout(this.volumePanelResetTimer);
+      this.volumePanelResetTimer = -1;
+    }
+    if (this.audioVolumeManager !== null && this.volumeChangeCallback !== null) {
+      try {
+        this.audioVolumeManager.off('volumeChange', this.volumeChangeCallback);
+      } catch (_) {
+        // Ignore unsubscribe error
+      }
+      this.volumeChangeCallback = null;
+      this.audioVolumeManager = null;
+    }
+    this.systemVolumeActive = false;
+    this.systemVolumePanelLevel = undefined;
     this.cancelWebSignIn('Destroyed');
     if (this.engine) {
       this.engine.destroy();

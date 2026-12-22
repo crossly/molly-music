@@ -190,13 +190,152 @@ export interface NavItem {
 
 export interface StreamInfo {
   url: string;
-  type: string; // 'mp3' | 'flac' | 'ogg' | 'wav' | 'm4a' | 'aac'
+  type: string; // 'mp3' | 'flac' | 'ogg' | 'wav' | 'm4a' | 'mp4' | 'aac' | 'opus'
   quality?: string;
   bitRate?: number;
   size?: number;
   peak?: number;
   gain?: number;
   headers?: Record<string, string>;
+  codec?: string;
+  label?: string;
+}
+
+export interface QualityBadgeInfo {
+  label: string;
+  isLossless: boolean;
+  isHiRes: boolean;
+  isSpatial: boolean;
+  isAudioVivid: boolean;
+}
+
+function normalizeBitRateKbps(bitRate: number): number {
+  if (!Number.isFinite(bitRate) || bitRate <= 0) {
+    return 0;
+  }
+  return bitRate > 10000 ? Math.round(bitRate / 1000) : Math.round(bitRate);
+}
+
+export function isHighTierQualityToken(raw: string): boolean {
+  const q = raw.trim().toLowerCase();
+  return q === 'lossless' || q === 'sq' || q === 'flac' ||
+    q === 'hires' || q === 'hi-res' || q === 'hi_res' || q === 'hr' ||
+    q === 'flac24bit' || q === 'master' || q === 'jymaster' ||
+    q === 'spatial' || q === 'vivid' || q === 'audio_vivid' || q === 'audiovivid' ||
+    q === 'atmos' || q === 'dolby' || q === 'jyeffect' || q === 'sky' || q === 'surround';
+}
+
+export function resolveQualityBadge(
+  quality: string,
+  streamType: string,
+  bitRate: number,
+  codec: string = '',
+  explicitLabel: string = ''
+): QualityBadgeInfo {
+  const q = quality.trim().toLowerCase();
+  const t = streamType.trim().toLowerCase();
+  const c = codec.trim().toLowerCase();
+  const kbps = normalizeBitRateKbps(bitRate);
+  const custom = explicitLabel.trim().toUpperCase().substring(0, 16);
+
+  const isAudioVivid =
+    c.indexOf('av3a') >= 0 || c.indexOf('vivid') >= 0 ||
+    q === 'vivid' || q === 'audio_vivid' || q === 'audiovivid' ||
+    custom === 'AUDIO VIVID';
+  const isSpatial =
+    isAudioVivid ||
+    q === 'spatial' || q === 'atmos' || q === 'dolby' || q === 'jyeffect' || q === 'sky' || q === 'surround' ||
+    c.indexOf('atmos') >= 0 || c.indexOf('eac3') >= 0 || c.indexOf('ac-4') >= 0 || c.indexOf('ac4') >= 0 ||
+    custom === 'SPATIAL' || custom === 'DOLBY ATMOS';
+  const isMaster = q === 'master' || q === 'jymaster' || custom === 'MASTER';
+  const isHiRes =
+    isMaster ||
+    q === 'hires' || q === 'hi-res' || q === 'hi_res' || q === 'hr' || q === 'flac24bit' ||
+    custom === 'HI-RES';
+  const isLosslessBase =
+    isSpatial || isHiRes ||
+    q === 'lossless' || q === 'sq' ||
+    t === 'flac' || t === 'wav';
+
+  if (custom.length > 0) {
+    return {
+      label: custom,
+      isLossless: isLosslessBase,
+      isHiRes: isHiRes,
+      isSpatial: isSpatial,
+      isAudioVivid: isAudioVivid
+    };
+  }
+  if (isAudioVivid) {
+    return {
+      label: 'AUDIO VIVID',
+      isLossless: true,
+      isHiRes: false,
+      isSpatial: true,
+      isAudioVivid: true
+    };
+  }
+  if (isSpatial) {
+    return {
+      label: q === 'dolby' || q === 'atmos' ? 'DOLBY' : 'SPATIAL',
+      isLossless: true,
+      isHiRes: false,
+      isSpatial: true,
+      isAudioVivid: false
+    };
+  }
+  if (isMaster) {
+    return {
+      label: 'MASTER',
+      isLossless: true,
+      isHiRes: true,
+      isSpatial: false,
+      isAudioVivid: false
+    };
+  }
+  if (isHiRes || (isLosslessBase && kbps >= 1200)) {
+    return {
+      label: 'HI-RES',
+      isLossless: true,
+      isHiRes: true,
+      isSpatial: false,
+      isAudioVivid: false
+    };
+  }
+  if (isLosslessBase) {
+    return {
+      label: 'LOSSLESS',
+      isLossless: true,
+      isHiRes: false,
+      isSpatial: false,
+      isAudioVivid: false
+    };
+  }
+  if (q === 'high' || q === 'hq' || q === 'exhigh' || q === '320k') {
+    return {
+      label: 'HQ',
+      isLossless: false,
+      isHiRes: false,
+      isSpatial: false,
+      isAudioVivid: false
+    };
+  }
+  if (q === 'standard' || q === 'pq' || q === '128k') {
+    return {
+      label: 'STANDARD',
+      isLossless: false,
+      isHiRes: false,
+      isSpatial: false,
+      isAudioVivid: false
+    };
+  }
+  return {
+    label: q.length > 0 ? q.toUpperCase().substring(0, 16) : '',
+    isLossless: false,
+    isHiRes: false,
+    isSpatial: false,
+    isAudioVivid: false
+  };
 }
 
 export interface LyricWordData {

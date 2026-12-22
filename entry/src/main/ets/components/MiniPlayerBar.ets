@@ -138,15 +138,38 @@ export struct MiniPlayerBar {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
 
-            if (this.store.isLossless) {
-              Text('SQ')
+            if (this.store.qualityLabel.length > 0 || this.store.isLossless) {
+              Text(this.store.isAudioVivid
+                ? 'VIVID'
+                : (this.store.isSpatial
+                  ? (this.store.qualityLabel.length > 0 ? this.store.qualityLabel : 'SPATIAL')
+                  : (this.store.isHiRes
+                    ? (this.store.qualityLabel === 'MASTER' ? 'MASTER' : 'HR')
+                    : (this.store.isLossless ? 'SQ' : this.store.qualityLabel))))
                 .fontSize(ThemeTokens.FONT_MICRO)
                 .fontWeight(FontWeight.Bold)
-                .fontColor($r('app.color.accent_jasmine'))
+                .fontColor(this.store.isSpatial
+                  ? (this.store.isDark ? '#7AE7FF' : '#0077AA')
+                  : (this.store.isHiRes
+                    ? (this.store.isDark ? '#FFD37A' : '#B86E00')
+                    : $r('app.color.accent_jasmine')))
                 .padding({ left: 6, right: 6, top: 1, bottom: 1 })
                 .borderRadius(ThemeTokens.RADIUS_PILL)
-                .backgroundColor($r('app.color.accent_jasmine_soft'))
-                .border({ width: 0.7, color: $r('app.color.accent_jasmine') })
+                .backgroundColor(this.store.isSpatial
+                  ? (this.store.isDark ? '#2838C8FF' : '#180077AA')
+                  : (this.store.isHiRes
+                    ? (this.store.isDark ? '#28FFB84D' : '#18B86E00')
+                    : $r('app.color.accent_jasmine_soft')))
+                .border({
+                  width: 0.7,
+                  color: this.store.isSpatial
+                    ? (this.store.isDark ? '#667AE7FF' : '#550077AA')
+                    : (this.store.isHiRes
+                      ? (this.store.isDark ? '#66FFD37A' : '#55B86E00')
+                      : $r('app.color.accent_jasmine'))
+                })
+                .maxLines(1)
+                .flexShrink(0)
             }
           }
           .width('100%')
@@ -562,15 +585,32 @@ export struct MiniPlayerBar {
 
       // Right: Quality badge, volume, expand Now Playing
       Row({ space: 10 }) {
-        if (this.store.isLossless || this.store.currentQuality.length > 0) {
-          Text(this.store.isLossless ? 'LOSSLESS' : this.store.currentQuality.toUpperCase())
+        if (this.store.qualityLabel.length > 0 || this.store.isLossless || this.store.currentQuality.length > 0) {
+          Text(this.store.qualityLabel.length > 0
+            ? this.store.qualityLabel
+            : (this.store.isLossless ? 'LOSSLESS' : this.store.currentQuality.toUpperCase()))
             .fontSize(ThemeTokens.FONT_MICRO)
             .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.accent_jasmine'))
+            .fontColor(this.store.isSpatial
+              ? (this.store.isDark ? '#7AE7FF' : '#0077AA')
+              : (this.store.isHiRes
+                ? (this.store.isDark ? '#FFD37A' : '#B86E00')
+                : $r('app.color.accent_jasmine')))
             .padding({ left: 8, right: 8, top: 3, bottom: 3 })
             .borderRadius(ThemeTokens.RADIUS_PILL)
-            .backgroundColor($r('app.color.accent_jasmine_soft'))
-            .border({ width: 0.7, color: $r('app.color.accent_jasmine') })
+            .backgroundColor(this.store.isSpatial
+              ? (this.store.isDark ? '#2838C8FF' : '#180077AA')
+              : (this.store.isHiRes
+                ? (this.store.isDark ? '#28FFB84D' : '#18B86E00')
+                : $r('app.color.accent_jasmine_soft')))
+            .border({
+              width: 0.7,
+              color: this.store.isSpatial
+                ? (this.store.isDark ? '#667AE7FF' : '#550077AA')
+                : (this.store.isHiRes
+                  ? (this.store.isDark ? '#66FFD37A' : '#55B86E00')
+                  : $r('app.color.accent_jasmine'))
+            })
         }
 
         Button({ type: ButtonType.Circle }) {

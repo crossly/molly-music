@@ -25,7 +25,7 @@ export struct SettingsPage {
   @Local bridgeTestVersion: string = '';
   @Local bridgeTestTools: string[] = [];
   @Local bridgeTestError: string = '';
-  @Local appVersionText: string = 'v0.1.2';
+  @Local appVersionText: string = 'v0.1.3';
 
   private resolveAppVersionLabel(): string {
     try {
@@ -36,7 +36,7 @@ export struct SettingsPage {
     } catch (_e) {
       // Fallback to default version label
     }
-    return 'v0.1.2';
+    return 'v0.1.3';
   }
 
   private store: AppStore = AppStore.instance();
