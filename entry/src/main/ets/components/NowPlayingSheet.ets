@@ -1277,26 +1277,6 @@ export struct NowPlayingSheet {
   }
 
   @Builder
-  CoverStyleView(dim: number) {
-    CoverArt({
-      url: this.store.currentTrack?.album?.imageUrl,
-      sourceId: this.store.currentTrack?.source ?? '',
-      artSize: dim,
-      radius: ThemeTokens.RADIUS_XL,
-      elevated: true,
-      fallbackSeed: this.store.currentTrack ? this.store.currentTrack.id : 'cover'
-    })
-      .scale({
-        x: this.store.isPlaying ? 1.0 : 0.92,
-        y: this.store.isPlaying ? 1.0 : 0.92
-      })
-      .animation({
-        duration: this.store.settings.reduceMotion ? 100 : MotionTokens.DURATION_SHEET,
-        curve: MotionTokens.smoothCurve(this.store.settings.reduceMotion)
-      })
-  }
-
-  @Builder
   ArtworkStageVisual() {
     // Fixed-height showcase stage prevents any vertical layout jump when switching Cover / Vinyl / Cassette
     Stack({ alignContent: Alignment.Center }) {
@@ -1337,7 +1317,22 @@ export struct NowPlayingSheet {
           .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
       } else {
         Stack({ alignContent: Alignment.Center }) {
-          this.CoverStyleView(this.artworkDimension())
+          CoverArt({
+            url: this.store.currentTrack?.album?.imageUrl,
+            sourceId: this.store.currentTrack?.source ?? '',
+            artSize: this.artworkDimension(),
+            radius: ThemeTokens.RADIUS_XL,
+            elevated: true,
+            fallbackSeed: this.store.currentTrack ? this.store.currentTrack.id : 'cover'
+          })
+            .scale({
+              x: this.store.isPlaying ? 1.0 : 0.92,
+              y: this.store.isPlaying ? 1.0 : 0.92
+            })
+            .animation({
+              duration: this.store.settings.reduceMotion ? 100 : MotionTokens.DURATION_SHEET,
+              curve: MotionTokens.smoothCurve(this.store.settings.reduceMotion)
+            })
         }
         .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
       }
@@ -2018,7 +2013,22 @@ export struct NowPlayingSheet {
                   })
                     .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })))
                 } else if (this.store.settings.playerStyle === 'cover') {
-                  this.CoverStyleView(this.hoverArtworkDimension())
+                  CoverArt({
+                    url: this.store.currentTrack?.album?.imageUrl,
+                    sourceId: this.store.currentTrack?.source ?? '',
+                    artSize: this.hoverArtworkDimension(),
+                    radius: ThemeTokens.RADIUS_XL,
+                    elevated: true,
+                    fallbackSeed: this.store.currentTrack ? this.store.currentTrack.id : 'cover'
+                  })
+                    .scale({
+                      x: this.store.isPlaying ? 1.0 : 0.92,
+                      y: this.store.isPlaying ? 1.0 : 0.92
+                    })
+                    .animation({
+                      duration: this.store.settings.reduceMotion ? 100 : MotionTokens.DURATION_SHEET,
+                      curve: MotionTokens.smoothCurve(this.store.settings.reduceMotion)
+                    })
                 } else {
                   VinylTurntableCard({
                     dim: this.hoverArtworkDimension(),

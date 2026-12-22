@@ -461,22 +461,29 @@ export struct CoverArt {
                 })
             }
           } else {
-            Image(this.resolvedUrl())
-              .width('100%')
-              .height('100%')
-              .objectFit(ImageFit.Cover)
-              .interpolation(ImageInterpolation.Medium)
-              .opacity(this.loaded ? 1 : 0)
-              .animation({
-                duration: this.store.settings.reduceMotion ? 80 : MotionTokens.DURATION_FAST,
-                curve: Curve.EaseOut
-              })
-              .onComplete(() => {
-                this.loaded = true;
-              })
-              .onError(() => {
-                this.failed = true;
-              })
+            // Key Image by resolved URL so ArkUI always mounts a fresh node and fires onComplete() on track change
+            ForEach([this.resolvedUrl()], (imgSrc: string) => {
+              Image(imgSrc)
+                .width('100%')
+                .height('100%')
+                .objectFit(ImageFit.Cover)
+                .interpolation(ImageInterpolation.Medium)
+                .opacity(this.loaded ? 1 : 0)
+                .animation({
+                  duration: this.store.settings.reduceMotion ? 80 : MotionTokens.DURATION_FAST,
+                  curve: Curve.EaseOut
+                })
+                .onComplete(() => {
+                  if (imgSrc === this.resolvedUrl()) {
+                    this.loaded = true;
+                  }
+                })
+                .onError(() => {
+                  if (imgSrc === this.resolvedUrl()) {
+                    this.failed = true;
+                  }
+                })
+            }, (imgSrc: string) => imgSrc)
           }
         }
 
