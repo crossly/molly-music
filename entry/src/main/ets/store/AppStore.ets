@@ -1,6 +1,7 @@
 import { ConfigurationConstant, common } from '@kit.AbilityKit';
 import { audio } from '@kit.AudioKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { I18n } from '../common/I18n';
 import { LocalMusicSource } from '../local/LocalMusicSource';
 import {
@@ -31,7 +32,8 @@ import { createEmptyParsedLyrics, findActiveLineIndex } from '../player/LyricsPa
 import { PlaybackEngine, PlaybackSnapshot } from '../player/PlaybackEngine';
 import { SongCache } from '../player/SongCache';
 import { PluginManager } from '../plugin/PluginManager';
-import { RemoteBridgeTestResult, RemoteHelperBridge } from '../plugin/RemoteHelperBridge';
+import { analyzeProcessCompatibility } from '../plugin/PluginManifest';
+import { formatErrorMessage } from '../plugin/PluginWorkerHelpers';
 import {
   CommunitySearchPage,
   ConfirmModalState,
@@ -39,13 +41,13 @@ import {
   InstallConfirmState,
   MainTab,
   PluginHostCallbacks,
-  PluginLogEntry,
   SignInModalState,
   WebSignInModalState
 } from './AppStoreContract';
 import { SettingsStore } from './SettingsStore';
 
-const MAX_PLUGIN_LOGS: number = 200;
+const APP_LOG_DOMAIN: number = 0x0001;
+const APP_LOG_TAG: string = 'AppStore';
 const MAX_SEARCH_HISTORY: number = 20;
 const MAX_LIKED_MAP_ENTRIES: number = 1000;
 const MAX_LIKE_SEQ_ENTRIES: number = 500;
@@ -144,9 +146,7 @@ function cloneSettings(src: AppSettings): AppSettings {
     cacheMB: src.cacheMB,
     searchHistory: src.searchHistory.slice(),
     pluginsCheckedAt: src.pluginsCheckedAt,
-    pluginUpdates: cloneRecordString(src.pluginUpdates),
-    remoteBridgeUrl: src.remoteBridgeUrl,
-    remoteBridgeToken: src.remoteBridgeToken
+    pluginUpdates: cloneRecordString(src.pluginUpdates)
   };
 }
 
@@ -224,7 +224,6 @@ export class AppStore {
   @Trace webSignInModal: WebSignInModalState = createEmptyWebSignInModal();
   @Trace installModal: InstallConfirmState = createEmptyInstallModal();
   @Trace confirmModal: ConfirmModalState = createEmptyConfirmModal();
-  @Trace pluginLogs: PluginLogEntry[] = [];
 
   @Trace snapshotSourceName: string = '';
 
@@ -247,11 +246,14 @@ export class AppStore {
   private idleEvictTimer: number = -1;
   private postRefreshEvictTimer: number = -1;
   private accountsPersistTimer: number = -1;
+  private settingsPersistTimer: number = -1;
+  private sourceLibraryTimer: number = -1;
   private commentsOffset: number = 0;
   private commentsLoading: boolean = false;
   private commentsSeq: number = 0;
   private signInSeq: number = 0;
   private activeSignInPluginId: string = '';
+  private sourceSwitchSeq: number = 0;
   private homeLoadSeq: number = 0;
   private accountLoadSeq: number = 0;
   private pluginAccountSeqMap: Map<string, number> = new Map<string, number>();
@@ -321,9 +323,6 @@ export class AppStore {
       onWebSignIn: (pluginId: string, opts: WebSignInOptions): Promise<string> => {
         return this.openWebSignInPromise(pluginId, opts);
       },
-      onLog: (pluginId: string, level: string, message: string) => {
-        this.appendPluginLog(pluginId, level, message);
-      },
       getLanguage: (): 'zh-CN' | 'en' => {
         return this.language;
       }
@@ -332,7 +331,6 @@ export class AppStore {
     this.pluginManager = new PluginManager(context, callbacks);
     this.pluginManager.setLanguage(this.language);
     this.pluginManager.setDisabledIds(loadedSettings.disabledPlugins);
-    this.pluginManager.setRemoteBridge(loadedSettings.remoteBridgeUrl, loadedSettings.remoteBridgeToken);
 
     this.engine = new PlaybackEngine(filesDir, this.songCache, {
       onStateChanged: (snapshot: PlaybackSnapshot) => {
@@ -396,7 +394,8 @@ export class AppStore {
 
     await Promise.all([
       this.pluginManager.init().catch((err: Error) => {
-        this.appendPluginLog('host', 'error', err instanceof Error ? err.message : String(err));
+        hilog.error(APP_LOG_DOMAIN, APP_LOG_TAG, 'pluginManager.init failed: %{public}s',
+          formatErrorMessage(err as Object));
       }),
       this.engine.init(context)
     ]);
@@ -558,7 +557,7 @@ export class AppStore {
           settings: raw.settings,
           navigation: raw.navigation,
           permissions: raw.permissions,
-          enabled: !disabled.has(raw.id),
+          enabled: raw.enabled && !disabled.has(raw.id),
           isLocal: false,
           repo: raw.repo,
           installedVersion: raw.installedVersion || raw.version,
@@ -721,6 +720,7 @@ export class AppStore {
     if (!src || !src.info().enabled) {
       return;
     }
+    const switchSeq = ++this.sourceSwitchSeq;
     this.homeLoadSeq++;
     this.accountLoadSeq++;
     this.playlistsLoadSeq++;
@@ -746,14 +746,39 @@ export class AppStore {
     if (this.settings.activeSourceId !== src.id) {
       const nextSettings = cloneSettings(this.settings);
       nextSettings.activeSourceId = src.id;
-      this.commitSettings(nextSettings);
+      this.settings = nextSettings;
+      if (this.settingsPersistTimer !== -1) {
+        clearTimeout(this.settingsPersistTimer);
+      }
+      this.settingsPersistTimer = setTimeout(() => {
+        this.settingsPersistTimer = -1;
+        if (!this.destroyed && this.settingsStore) {
+          this.settingsStore.save(this.settings);
+        }
+      }, 0);
     }
+
+    const targetSourceId = src.id;
+    // Defer secondary library calls by one brief beat so the active UI transition
+    // and primary home/account paint stay smooth when cold-starting a plugin VM.
+    if (this.sourceLibraryTimer !== -1) {
+      clearTimeout(this.sourceLibraryTimer);
+    }
+    this.sourceLibraryTimer = setTimeout(() => {
+      this.sourceLibraryTimer = -1;
+      if (!this.destroyed && this.sourceSwitchSeq === switchSeq && this.activeSourceId === targetSourceId) {
+        this.refreshPlaylists().catch(() => {
+          // Handled inside refreshPlaylists
+        });
+        this.refreshRecent().catch(() => {
+          // Handled inside refreshRecent
+        });
+      }
+    }, 60);
 
     await Promise.all([
       this.refreshAccount(),
-      this.refreshHome(false, silentRefresh),
-      this.refreshPlaylists(),
-      this.refreshRecent()
+      this.refreshHome(false, silentRefresh)
     ]);
   }
 
@@ -1631,8 +1656,9 @@ export class AppStore {
       this.trackCommentsMore = page.more;
       this.commentsOffset = this.trackComments.length;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.appendPluginLog(sourceId, 'error', `comments(${trackId}, ${offset}): ${msg}`);
+      const msg = formatErrorMessage(err as Object);
+      hilog.warn(APP_LOG_DOMAIN, APP_LOG_TAG, '[%{public}s] comments(%{public}s, %{public}d): %{public}s',
+        sourceId, trackId, offset, msg);
       if (!silent) {
         throw new Error(msg);
       }
@@ -1888,11 +1914,15 @@ export class AppStore {
     await this.signOutPlugin(this.activeSourceId);
   }
 
-  async searchCommunityPlugins(query: string, page: number): Promise<CommunitySearchPage> {
+  async searchCommunityPlugins(
+    query: string,
+    page: number,
+    forceRefresh: boolean = false
+  ): Promise<CommunitySearchPage> {
     if (!this.pluginManager) {
       return { items: [], total: 0, more: false };
     }
-    return await this.pluginManager.searchCommunity(query, page);
+    return await this.pluginManager.searchCommunity(query, page, forceRefresh);
   }
 
   async startInstallRepo(repoInput: string): Promise<void> {
@@ -1909,7 +1939,7 @@ export class AppStore {
     }
     const seq = ++this.installSeq;
     this.installModal = {
-      visible: true,
+      visible: false,
       pending: null,
       installing: true,
       error: ''
@@ -1930,12 +1960,8 @@ export class AppStore {
       if (seq !== this.installSeq) {
         return;
       }
-      this.installModal = {
-        visible: true,
-        pending: null,
-        installing: false,
-        error: err instanceof Error ? err.message : String(err)
-      };
+      this.installModal = createEmptyInstallModal();
+      this.showToast(formatErrorMessage(err as Object));
     }
   }
 
@@ -1967,7 +1993,7 @@ export class AppStore {
     }
     const seq = ++this.installSeq;
     this.installModal = {
-      visible: true,
+      visible: false,
       pending: null,
       installing: true,
       error: ''
@@ -1983,12 +2009,8 @@ export class AppStore {
         await fs.copyFile(srcFile.fd, dstFile.fd);
       } catch (err) {
         if (seq === this.installSeq) {
-          this.installModal = {
-            visible: true,
-            pending: null,
-            installing: false,
-            error: err instanceof Error ? err.message : String(err)
-          };
+          this.installModal = createEmptyInstallModal();
+          this.showToast(formatErrorMessage(err as Object));
         }
         return;
       } finally {
@@ -2025,12 +2047,8 @@ export class AppStore {
       if (seq !== this.installSeq) {
         return;
       }
-      this.installModal = {
-        visible: true,
-        pending: null,
-        installing: false,
-        error: err instanceof Error ? err.message : String(err)
-      };
+      this.installModal = createEmptyInstallModal();
+      this.showToast(formatErrorMessage(err as Object));
     } finally {
       try {
         if (fs.accessSync(tmpZipPath)) {
@@ -2172,6 +2190,15 @@ export class AppStore {
 
   async togglePluginEnabled(pluginId: string): Promise<void> {
     if (!this.pluginManager || pluginId === 'local') {
+      return;
+    }
+    const targetPlugin = this.pluginManager.getPlugin(pluginId);
+    if (targetPlugin !== undefined &&
+        !analyzeProcessCompatibility(targetPlugin.manifest.permissions.process).supported) {
+      this.showToast(this.language === 'zh-CN'
+        ? '该插件依赖桌面本地程序，暂不支持在手机端运行，请卸载'
+        : 'This plugin requires desktop binaries and cannot run on mobile. Please uninstall it.');
+      this.rebuildSourcesList();
       return;
     }
     const nextSettings = cloneSettings(this.settings);
@@ -2374,22 +2401,6 @@ export class AppStore {
     }
   }
 
-  private appendPluginLog(pluginId: string, level: string, message: string): void {
-    const entry: PluginLogEntry = {
-      time: Date.now(),
-      pluginId: pluginId,
-      level: level,
-      message: message
-    };
-    const next = this.pluginLogs.slice();
-    next.push(entry);
-    if (next.length > MAX_PLUGIN_LOGS) {
-      this.pluginLogs = next.slice(next.length - MAX_PLUGIN_LOGS);
-    } else {
-      this.pluginLogs = next;
-    }
-  }
-
   // ==================== Settings Updates ====================
 
   private commitSettings(next: AppSettings): void {
@@ -2496,24 +2507,6 @@ export class AppStore {
     }
   }
 
-  updateRemoteBridge(url: string, token: string): void {
-    const trimmedUrl = url.trim();
-    const trimmedToken = token.trim();
-    const next = cloneSettings(this.settings);
-    next.remoteBridgeUrl = trimmedUrl;
-    next.remoteBridgeToken = trimmedToken;
-    this.commitSettings(next);
-    if (this.pluginManager) {
-      this.pluginManager.setRemoteBridge(trimmedUrl, trimmedToken);
-    }
-  }
-
-  async testRemoteBridge(url?: string, token?: string): Promise<RemoteBridgeTestResult> {
-    const targetUrl = url !== undefined ? url.trim() : this.settings.remoteBridgeUrl;
-    const targetToken = token !== undefined ? token.trim() : this.settings.remoteBridgeToken;
-    return await RemoteHelperBridge.testConnection(targetUrl, targetToken);
-  }
-
   clearSongCache(): void {
     if (this.songCache) {
       this.songCache.clearAll();
@@ -2571,12 +2564,23 @@ export class AppStore {
       this.accountsPersistTimer = -1;
       this.persistPluginAccountsSync();
     }
+    if (this.sourceLibraryTimer !== -1) {
+      clearTimeout(this.sourceLibraryTimer);
+      this.sourceLibraryTimer = -1;
+    }
+    let needSaveSettings = false;
+    if (this.settingsPersistTimer !== -1) {
+      clearTimeout(this.settingsPersistTimer);
+      this.settingsPersistTimer = -1;
+      needSaveSettings = true;
+    }
     if (this.volumePersistTimer !== -1) {
       clearTimeout(this.volumePersistTimer);
       this.volumePersistTimer = -1;
-      if (this.settingsStore) {
-        this.settingsStore.save(this.settings);
-      }
+      needSaveSettings = true;
+    }
+    if (needSaveSettings && this.settingsStore) {
+      this.settingsStore.save(this.settings);
     }
     if (this.volumePanelResetTimer !== -1) {
       clearTimeout(this.volumePanelResetTimer);

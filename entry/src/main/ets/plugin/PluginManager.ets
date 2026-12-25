@@ -28,7 +28,7 @@ import {
   StagedSwapResult,
   swapStagingWithBackup
 } from './PluginInstaller';
-import { isVersionNewer, loadLocales, parseManifest } from './PluginManifest';
+import { analyzeProcessCompatibility, isVersionNewer, loadLocales, parseManifest } from './PluginManifest';
 import { PluginSource } from './PluginSource';
 import { patternCoveredByNetwork } from './RequestHeadersEngine';
 
@@ -51,8 +51,6 @@ export class PluginManager {
   private plugins: Map<string, PluginSource> = new Map<string, PluginSource>();
   private disabledIds: Set<string> = new Set<string>();
   private currentLanguage: 'zh-CN' | 'en' = 'zh-CN';
-  private remoteBridgeUrl: string = '';
-  private remoteBridgeToken: string = '';
 
   constructor(context: common.UIAbilityContext, callbacks: PluginHostCallbacks) {
     this.context = context;
@@ -94,7 +92,8 @@ export class PluginManager {
   setDisabledIds(ids: string[]): void {
     this.disabledIds = new Set<string>(ids);
     this.plugins.forEach((src: PluginSource) => {
-      src.setEnabled(!this.disabledIds.has(src.id));
+      const supported = analyzeProcessCompatibility(src.manifest.permissions.process).supported;
+      src.setEnabled(supported && !this.disabledIds.has(src.id));
     });
   }
 
@@ -102,14 +101,6 @@ export class PluginManager {
     this.currentLanguage = lang;
     this.plugins.forEach((src: PluginSource) => {
       src.setLanguage(lang);
-    });
-  }
-
-  setRemoteBridge(url: string, token: string): void {
-    this.remoteBridgeUrl = url;
-    this.remoteBridgeToken = token;
-    this.plugins.forEach((src: PluginSource) => {
-      src.setRemoteBridge(url, token);
     });
   }
 
@@ -142,19 +133,19 @@ export class PluginManager {
     return null;
   }
 
-  searchCommunity(query: string, page: number): Promise<CommunitySearchPage> {
-    return searchCommunityPlugins(query, page);
+  searchCommunity(query: string, page: number, forceRefresh: boolean = false): Promise<CommunitySearchPage> {
+    return searchCommunityPlugins(query, page, forceRefresh);
   }
 
   async prepareInstallFromRepo(repoInput: string): Promise<PendingPluginInstall> {
     const normalizedRepo = parseGitHubRepo(repoInput);
     const existingByRepo = this.findPluginByRepo(normalizedRepo);
-    const pending = await prepareFromRepo(normalizedRepo, this.pluginsDir, existingByRepo);
+    const pending = await prepareFromRepo(normalizedRepo, this.pluginsDir, existingByRepo, this.currentLanguage);
     return this.reconcileExistingPermissionDiff(pending);
   }
 
   async prepareInstallFromZip(zipPath: string): Promise<PendingPluginInstall> {
-    const pending = await prepareFromZip(zipPath, this.pluginsDir, undefined);
+    const pending = await prepareFromZip(zipPath, this.pluginsDir, undefined, this.currentLanguage);
     return this.reconcileExistingPermissionDiff(pending);
   }
 
@@ -254,6 +245,10 @@ export class PluginManager {
 
     for (let i = 0; i < list.length; i++) {
       const src = list[i];
+      if (!analyzeProcessCompatibility(src.manifest.permissions.process).supported) {
+        src.setUpdateVersion('');
+        continue;
+      }
       const repo = src.origin.repo;
       if (repo.length === 0) {
         continue;
@@ -476,8 +471,8 @@ export class PluginManager {
       this.callbacks
     );
     src.setLanguage(this.currentLanguage);
-    src.setEnabled(!this.disabledIds.has(src.id));
-    src.setRemoteBridge(this.remoteBridgeUrl, this.remoteBridgeToken);
+    const supported = analyzeProcessCompatibility(manifest.permissions.process).supported;
+    src.setEnabled(supported && !this.disabledIds.has(src.id));
     return src;
   }
 }

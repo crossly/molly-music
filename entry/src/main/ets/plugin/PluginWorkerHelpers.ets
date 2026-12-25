@@ -861,3 +861,45 @@ export function removeRecursive(targetPath: string): void {
     // ignore cleanup failures
   }
 }
+
+export interface CodedErrorLike {
+  code?: number | string;
+  message?: string;
+}
+
+export function formatErrorMessage(err: Object | null | undefined): string {
+  if (err === null || err === undefined) {
+    return 'Unknown error';
+  }
+  if (err instanceof Error) {
+    return err.message && err.message.length > 0 ? err.message : String(err);
+  }
+  if (typeof err === 'string') {
+    return err;
+  }
+  if (typeof err === 'object') {
+    const coded = err as CodedErrorLike;
+    const msg = typeof coded.message === 'string' ? coded.message.trim() : '';
+    const codeStr = (typeof coded.code === 'number' || typeof coded.code === 'string')
+      ? String(coded.code).trim()
+      : '';
+    if (msg.length > 0 && codeStr.length > 0) {
+      return `${msg} (code ${codeStr})`;
+    }
+    if (msg.length > 0) {
+      return msg;
+    }
+    if (codeStr.length > 0) {
+      return `Error code ${codeStr}`;
+    }
+    try {
+      const json = JSON.stringify(err);
+      if (json && json !== '{}') {
+        return json;
+      }
+    } catch (_) {
+      // ignore
+    }
+  }
+  return String(err);
+}

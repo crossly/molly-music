@@ -318,10 +318,6 @@ export class PluginSource implements MusicSource {
     this.vm.setLanguage(lang);
   }
 
-  setRemoteBridge(url: string, token: string): void {
-    this.vm.setRemoteBridge(url, token);
-  }
-
   info(): SourceInfo {
     const localized = translateManifest(this.manifest, this.vm.getLocaleDict());
     const iconPath = localized.icon.length > 0 ? `${this.pluginDir}/${localized.icon}` : '';
@@ -405,7 +401,7 @@ export class PluginSource implements MusicSource {
 
   async setSetting(key: string, value: string): Promise<void> {
     this.vm.setSettingLocal(key, value);
-    if (this.can('setSetting')) {
+    if (this.enabledFlag && this.can('setSetting')) {
       const p: SettingParam = { key, value };
       await this.invoke('setSetting', JSON.stringify(p));
     }
@@ -874,6 +870,11 @@ export class PluginSource implements MusicSource {
     paramsJson: string,
     timeoutMs: number = DEFAULT_CALL_TIMEOUT_MS
   ): Promise<string> {
+    if (!this.enabledFlag) {
+      return Promise.reject(
+        new MusicError('unavailable', `Plugin "${this.id}" is disabled`)
+      );
+    }
     if (!this.exportsSet.has(method)) {
       return Promise.reject(
         new MusicError('unsupported', `Plugin "${this.id}" does not support "${method}"`)

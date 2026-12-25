@@ -3,49 +3,8 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { ThemeTokens } from '../common/ThemeTokens';
 import { MotionTokens } from '../common/MotionTokens';
 import { I18n } from '../common/I18n';
+import { analyzeProcessCompatibility, formatVersionTag } from '../plugin/PluginManifest';
 import { AppStore } from '../store/AppStore';
-
-interface ProcessPermissionSummary {
-  hasFfmpeg: boolean;
-  hasYtdlp: boolean;
-  otherBins: string[];
-}
-
-function summarizeProcessPermissions(patterns: string[]): ProcessPermissionSummary {
-  let hasFfmpeg = false;
-  let hasYtdlp = false;
-  const otherBins: string[] = [];
-  const seen = new Set<string>();
-  for (let i = 0; i < patterns.length; i++) {
-    const raw = patterns[i].trim();
-    if (raw.length === 0) {
-      continue;
-    }
-    let base = raw;
-    const slash = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'));
-    if (slash >= 0 && slash + 1 < base.length) {
-      base = base.substring(slash + 1);
-    }
-    const lower = base.toLowerCase();
-    const norm = lower.endsWith('.exe') ? lower.substring(0, lower.length - 4) : lower;
-    if (norm.indexOf('ffmpeg') >= 0) {
-      hasFfmpeg = true;
-      continue;
-    }
-    if (norm.indexOf('yt-dlp') >= 0) {
-      hasYtdlp = true;
-      continue;
-    }
-    if (norm === 'node' || norm === 'deno' || norm === 'bun' || norm.startsWith('cover-') || norm === 'cover') {
-      continue;
-    }
-    if (base.length > 0 && !seen.has(base)) {
-      seen.add(base);
-      otherBins.push(base);
-    }
-  }
-  return { hasFfmpeg, hasYtdlp, otherBins };
-}
 
 /**
  * Native Liquid-Glass QR code & status sign-in modal driven by plugin host.signInPrompt().
@@ -315,43 +274,20 @@ export struct InstallConfirmDialog {
   }
 
   private hasFfmpegPerm(patterns: string[]): boolean {
-    return summarizeProcessPermissions(patterns).hasFfmpeg;
+    return analyzeProcessCompatibility(patterns).hasFfmpeg;
   }
 
   private hasYtdlpPerm(patterns: string[]): boolean {
-    return summarizeProcessPermissions(patterns).hasYtdlp;
-  }
-
-  private hasOtherCliPerm(patterns: string[]): boolean {
-    return summarizeProcessPermissions(patterns).otherBins.length > 0;
+    return analyzeProcessCompatibility(patterns).hasYtdlp;
   }
 
   private hasAnyProcessBucket(patterns: string[]): boolean {
-    const s = summarizeProcessPermissions(patterns);
-    return s.hasFfmpeg || s.hasYtdlp || s.otherBins.length > 0;
+    const s = analyzeProcessCompatibility(patterns);
+    return s.hasFfmpeg || s.hasYtdlp;
   }
 
   private isZh(): boolean {
     return this.store.language === 'zh-CN';
-  }
-
-  private hasRemoteBridgeConfigured(): boolean {
-    return this.store.settings.remoteBridgeUrl.trim().length > 0;
-  }
-
-  private formatOtherCliNote(patterns: string[]): string {
-    const bins = summarizeProcessPermissions(patterns).otherBins;
-    const sep = this.isZh() ? '、' : ', ';
-    const more = this.isZh() ? ' 等' : '…';
-    const display = bins.slice(0, 3).join(sep) + (bins.length > 3 ? more : '');
-    if (this.hasRemoteBridgeConfigured()) {
-      return this.isZh()
-        ? `外部工具（${display}）：将通过已连接的远端服务运行。`
-        : `External tools (${display}): Runs via your connected remote helper.`;
-    }
-    return this.isZh()
-      ? `外部工具（${display}）：需在「设置 → 远端服务」连接电脑或 NAS 运行。`
-      : `External tools (${display}): Connect a computer or NAS in Settings → Remote Helper.`;
   }
 
   build() {
@@ -401,7 +337,7 @@ export struct InstallConfirmDialog {
                 }
               }
 
-              Text(`v${this.store.installModal.pending!.manifest.version} · ${this.store.installModal.pending!.repo || this.store.installModal.pending!.manifest.id}`)
+              Text(`${formatVersionTag(this.store.installModal.pending!.manifest.version)} · ${this.store.installModal.pending!.repo || this.store.installModal.pending!.manifest.id}`)
                 .fontSize(ThemeTokens.FONT_CAPTION)
                 .fontColor($r('app.color.text_secondary'))
                 .maxLines(1)
@@ -546,40 +482,6 @@ export struct InstallConfirmDialog {
                     .borderRadius(ThemeTokens.RADIUS_SM)
                     .backgroundColor(ThemeTokens.statusSuccessBg(this.store.isDark))
                     .border({ width: 0.6, color: ThemeTokens.statusSuccessBorder(this.store.isDark) })
-                  }
-
-                  if (this.hasOtherCliPerm(this.store.installModal.pending!.manifest.permissions.process)) {
-                    Row({ space: 8 }) {
-                      SymbolGlyph(this.hasRemoteBridgeConfigured()
-                        ? $r('sys.symbol.checkmark_circle_fill')
-                        : $r('sys.symbol.exclamationmark_triangle'))
-                        .fontSize(16)
-                        .fontColor([this.hasRemoteBridgeConfigured()
-                          ? ThemeTokens.statusSuccessText(this.store.isDark)
-                          : ThemeTokens.statusWarningText(this.store.isDark)])
-                        .margin({ top: 1 })
-                      Text(this.formatOtherCliNote(this.store.installModal.pending!.manifest.permissions.process))
-                        .fontSize(ThemeTokens.FONT_MICRO)
-                        .fontWeight(600)
-                        .fontColor(this.hasRemoteBridgeConfigured()
-                          ? ThemeTokens.statusSuccessText(this.store.isDark)
-                          : ThemeTokens.statusWarningText(this.store.isDark))
-                        .lineHeight(17)
-                        .layoutWeight(1)
-                    }
-                    .width('100%')
-                    .alignItems(VerticalAlign.Top)
-                    .padding(10)
-                    .borderRadius(ThemeTokens.RADIUS_SM)
-                    .backgroundColor(this.hasRemoteBridgeConfigured()
-                      ? ThemeTokens.statusSuccessBg(this.store.isDark)
-                      : ThemeTokens.statusWarningBg(this.store.isDark))
-                    .border({
-                      width: 0.6,
-                      color: this.hasRemoteBridgeConfigured()
-                        ? ThemeTokens.statusSuccessBorder(this.store.isDark)
-                        : ThemeTokens.statusWarningBorder(this.store.isDark)
-                    })
                   }
                 }
                 .width('100%')

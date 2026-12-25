@@ -6,163 +6,38 @@ import {
   StageStyle
 } from '../model/MusicModels';
 import { ThemeTokens } from '../common/ThemeTokens';
-import { MotionTokens } from '../common/MotionTokens';
 import { I18n } from '../common/I18n';
+import { formatVersionTag } from '../plugin/PluginManifest';
 import { AppStore } from '../store/AppStore';
-import { RemoteBridgeTestResult } from '../plugin/RemoteHelperBridge';
 
 @ComponentV2
 export struct SettingsPage {
   @Param isWide: boolean = false;
   @Param bottomInset: number = 140;
 
-  @Local bridgeExpanded: boolean = false;
-  @Local draftBridgeUrl: string = '';
-  @Local draftBridgeToken: string = '';
-  @Local revealBridgeToken: boolean = false;
-  @Local testingBridge: boolean = false;
-  @Local bridgeTestOk: boolean = false;
-  @Local bridgeTestVersion: string = '';
-  @Local bridgeTestTools: string[] = [];
-  @Local bridgeTestError: string = '';
-  @Local appVersionText: string = 'v0.1.3';
+  @Local appVersionText: string = 'v0.1.4';
 
   private resolveAppVersionLabel(): string {
     try {
       const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
       if (info && info.versionName && info.versionName.length > 0) {
-        return `v${info.versionName}`;
+        return formatVersionTag(info.versionName);
       }
     } catch (_e) {
       // Fallback to default version label
     }
-    return 'v0.1.3';
+    return 'v0.1.4';
   }
 
   private store: AppStore = AppStore.instance();
 
   aboutToAppear(): void {
     this.appVersionText = this.resolveAppVersionLabel();
-    this.draftBridgeUrl = this.store.settings.remoteBridgeUrl;
-    this.draftBridgeToken = this.store.settings.remoteBridgeToken;
-  }
-
-  private hasConfiguredBridge(): boolean {
-    return this.store.settings.remoteBridgeUrl.trim().length > 0;
   }
 
   private activeSourceName(): string {
     const src = this.store.getActiveSource();
     return src ? src.info().name : I18n.t('app.name');
-  }
-
-  private bridgeStatusLabel(): string {
-    if (!this.hasConfiguredBridge()) {
-      return this.loc('未配置', 'Not Set');
-    }
-    if (this.bridgeTestError.length > 0 && !this.bridgeTestOk) {
-      return this.loc('未连通', 'Offline');
-    }
-    return this.loc('已连接', 'Connected');
-  }
-
-  private bridgeStatusTextColor(): ResourceColor {
-    if (!this.hasConfiguredBridge()) {
-      return $r('app.color.text_tertiary');
-    }
-    if (this.bridgeTestError.length > 0 && !this.bridgeTestOk) {
-      return $r('app.color.accent_rose');
-    }
-    return ThemeTokens.statusSuccessText(this.store.isDark);
-  }
-
-  private bridgeStatusBgColor(): ResourceColor {
-    if (!this.hasConfiguredBridge()) {
-      return $r('app.color.surface_elevated');
-    }
-    if (this.bridgeTestError.length > 0 && !this.bridgeTestOk) {
-      return ThemeTokens.statusDangerBg(this.store.isDark);
-    }
-    return ThemeTokens.statusSuccessBg(this.store.isDark);
-  }
-
-  private saveRemoteBridge(): void {
-    const url = this.draftBridgeUrl.trim();
-    const token = this.draftBridgeToken.trim();
-    this.draftBridgeUrl = url;
-    this.draftBridgeToken = token;
-    this.store.updateRemoteBridge(url, token);
-    if (url.length === 0) {
-      this.bridgeTestOk = false;
-      this.bridgeTestVersion = '';
-      this.bridgeTestTools = [];
-      this.bridgeTestError = '';
-      this.store.showToast(this.loc('已清除远端服务配置', 'Remote helper cleared'));
-    } else {
-      this.bridgeTestError = '';
-      this.store.showToast(this.loc('远端服务配置已保存', 'Remote helper saved'));
-    }
-  }
-
-  private runRemoteBridgeTest(): void {
-    if (this.testingBridge) {
-      return;
-    }
-    const url = this.draftBridgeUrl.trim();
-    const token = this.draftBridgeToken.trim();
-    if (url.length === 0) {
-      this.bridgeTestOk = false;
-      this.bridgeTestVersion = '';
-      this.bridgeTestTools = [];
-      this.bridgeTestError = this.loc('请先填写服务地址', 'Please enter a server URL first');
-      return;
-    }
-    // Persist latest edits automatically so test always verifies what the user sees.
-    if (url !== this.store.settings.remoteBridgeUrl || token !== this.store.settings.remoteBridgeToken) {
-      this.draftBridgeUrl = url;
-      this.draftBridgeToken = token;
-      this.store.updateRemoteBridge(url, token);
-    }
-    this.testingBridge = true;
-    this.bridgeTestError = '';
-    this.store.testRemoteBridge().then((res: RemoteBridgeTestResult) => {
-      this.testingBridge = false;
-      if (res.ok) {
-        this.bridgeTestOk = true;
-        this.bridgeTestVersion = res.version;
-        this.bridgeTestTools = res.tools.slice();
-        this.bridgeTestError = '';
-      } else {
-        this.bridgeTestOk = false;
-        this.bridgeTestVersion = '';
-        this.bridgeTestTools = [];
-        this.bridgeTestError = res.error.length > 0
-          ? res.error
-          : this.loc('无法连接到远端服务', 'Failed to connect to remote helper');
-      }
-    }).catch((err: Error) => {
-      this.testingBridge = false;
-      this.bridgeTestOk = false;
-      this.bridgeTestVersion = '';
-      this.bridgeTestTools = [];
-      this.bridgeTestError = err.message && err.message.length > 0
-        ? err.message
-        : this.loc('连接测试失败', 'Connection test failed');
-    });
-  }
-
-  private formatBridgeToolsSummary(): string {
-    const verPart = this.bridgeTestVersion.length > 0 ? ` (${this.bridgeTestVersion})` : '';
-    if (this.bridgeTestTools.length > 0) {
-      return this.loc(
-        `已连接${verPart} · ${this.bridgeTestTools.join(', ')}`,
-        `Connected${verPart} · ${this.bridgeTestTools.join(', ')}`
-      );
-    }
-    return this.loc(
-      `已连接${verPart} · 服务就绪`,
-      `Connected${verPart} · Service Ready`
-    );
   }
 
   private isZh(): boolean {
@@ -822,257 +697,7 @@ export struct SettingsPage {
             }
             .width('100%')
 
-            // Group 4: Extension & Remote Helper Bridge
-            Column() {
-              this.SectionCaption('扩展服务', 'EXTENSION SERVICES')
-
-              Column() {
-                // Header Row (tappable to expand/collapse)
-                Row({ space: 10 }) {
-                  this.IconBadge($r('sys.symbol.dot_radiowaves_left_and_right'))
-
-                  Column({ space: 2 }) {
-                    Text(this.loc('远端服务', 'Remote Helper'))
-                      .fontSize(ThemeTokens.FONT_BODY)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor($r('app.color.text_primary'))
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    Text(this.loc(
-                      '可选：连接电脑或 NAS 运行需要桌面环境的插件功能',
-                      'Optional: Connect a computer or NAS for desktop plugin tools'
-                    ))
-                      .fontSize(ThemeTokens.FONT_MICRO)
-                      .fontColor($r('app.color.text_tertiary'))
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }
-                  .alignItems(HorizontalAlign.Start)
-                  .layoutWeight(1)
-
-                  Text(this.bridgeStatusLabel())
-                    .fontSize(ThemeTokens.FONT_MICRO)
-                    .fontWeight(600)
-                    .fontColor(this.bridgeStatusTextColor())
-                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                    .borderRadius(ThemeTokens.RADIUS_PILL)
-                    .backgroundColor(this.bridgeStatusBgColor())
-
-                  SymbolGlyph(this.bridgeExpanded
-                    ? $r('sys.symbol.chevron_up')
-                    : $r('sys.symbol.chevron_down'))
-                    .fontSize(12)
-                    .fontColor([$r('app.color.text_tertiary')])
-                }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
-                .padding({ left: 14, right: 14, top: 11, bottom: 11 })
-                .onClick(() => {
-                  const nextExpanded = !this.bridgeExpanded;
-                  if (nextExpanded) {
-                    this.draftBridgeUrl = this.store.settings.remoteBridgeUrl;
-                    this.draftBridgeToken = this.store.settings.remoteBridgeToken;
-                  }
-                  MotionTokens.animateSnappy(this.store.settings.reduceMotion, () => {
-                    this.bridgeExpanded = nextExpanded;
-                  });
-                })
-
-                if (this.bridgeExpanded) {
-                  this.InsetDivider()
-
-                  Column({ space: 10 }) {
-                    // Bridge URL Field
-                    Column({ space: 4 }) {
-                      Text(this.loc('服务地址', 'Server URL'))
-                        .fontSize(ThemeTokens.FONT_CAPTION)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor($r('app.color.text_secondary'))
-                        .width('100%')
-
-                      TextInput({
-                        text: this.draftBridgeUrl,
-                        placeholder: 'http://192.168.x.x:18960'
-                      })
-                        .width('100%')
-                        .height(38)
-                        .fontSize(ThemeTokens.FONT_BODY)
-                        .fontColor($r('app.color.text_primary'))
-                        .placeholderColor($r('app.color.text_tertiary'))
-                        .caretColor($r('app.color.accent_jasmine'))
-                        .backgroundColor($r('app.color.surface_page'))
-                        .borderRadius(10)
-                        .border({ width: 0.6, color: $r('app.color.divider_subtle') })
-                        .enterKeyType(EnterKeyType.Done)
-                        .onChange((val: string) => {
-                          this.draftBridgeUrl = val;
-                        })
-                        .onSubmit(() => {
-                          this.saveRemoteBridge();
-                        })
-                    }
-                    .width('100%')
-
-                    // Optional Access Token Field
-                    Column({ space: 4 }) {
-                      Text(this.loc('访问令牌（可选）', 'Access Token (Optional)'))
-                        .fontSize(ThemeTokens.FONT_CAPTION)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor($r('app.color.text_secondary'))
-                        .width('100%')
-
-                      Row({ space: 6 }) {
-                        TextInput({
-                          text: this.draftBridgeToken,
-                          placeholder: this.loc('如服务端启用了鉴权请填写', 'Optional Bearer Token')
-                        })
-                          .layoutWeight(1)
-                          .height(38)
-                          .fontSize(ThemeTokens.FONT_BODY)
-                          .fontColor($r('app.color.text_primary'))
-                          .placeholderColor($r('app.color.text_tertiary'))
-                          .caretColor($r('app.color.accent_jasmine'))
-                          .backgroundColor($r('app.color.surface_page'))
-                          .borderRadius(ThemeTokens.RADIUS_SM)
-                          .border({ width: 0.6, color: $r('app.color.divider_subtle') })
-                          .type(this.revealBridgeToken ? InputType.Normal : InputType.Password)
-                          .showPasswordIcon(false)
-                          .enterKeyType(EnterKeyType.Done)
-                          .onChange((val: string) => {
-                            this.draftBridgeToken = val;
-                          })
-                          .onSubmit(() => {
-                            this.saveRemoteBridge();
-                          })
-
-                        Button({ type: ButtonType.Circle }) {
-                          SymbolGlyph(this.revealBridgeToken
-                            ? $r('sys.symbol.eye_slash')
-                            : $r('sys.symbol.eye'))
-                            .fontSize(15)
-                            .fontColor([$r('app.color.text_secondary')])
-                        }
-                        .width(34)
-                        .height(34)
-                        .backgroundColor($r('app.color.surface_page'))
-                        .border({ width: 0.5, color: $r('app.color.divider_subtle') })
-                        .onClick(() => {
-                          this.revealBridgeToken = !this.revealBridgeToken;
-                        })
-                      }
-                      .width('100%')
-                    }
-                    .width('100%')
-
-                    // Compact Action Row: Save + Test Connection
-                    Row({ space: 8 }) {
-                      Button({ type: ButtonType.Capsule }) {
-                        Text(this.loc('保存配置', 'Save'))
-                          .fontSize(ThemeTokens.FONT_CAPTION)
-                          .fontWeight(600)
-                          .fontColor('#FFFFFF')
-                          .padding({ left: 16, right: 16, top: 6, bottom: 6 })
-                      }
-                      .height(34)
-                      .backgroundColor($r('app.color.accent_jasmine'))
-                      .shadow({
-                        radius: 10,
-                        color: ThemeTokens.accentShadowColor(this.store.isDark),
-                        offsetX: 0,
-                        offsetY: 3
-                      })
-                      .onClick(() => {
-                        this.saveRemoteBridge();
-                      })
-
-                      Button({ type: ButtonType.Capsule }) {
-                        Row({ space: 6 }) {
-                          if (this.testingBridge) {
-                            LoadingProgress()
-                              .width(14)
-                              .height(14)
-                              .color($r('app.color.accent_jasmine'))
-                          }
-                          Text(this.testingBridge
-                            ? this.loc('测试中…', 'Testing…')
-                            : this.loc('测试连接', 'Test Connection'))
-                            .fontSize(ThemeTokens.FONT_CAPTION)
-                            .fontWeight(600)
-                            .fontColor($r('app.color.text_primary'))
-                        }
-                        .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-                      }
-                      .height(34)
-                      .backgroundColor(Color.Transparent)
-                      .backgroundEffect(ThemeTokens.glassPill(this.store.isDark))
-                      .border({ width: 0.8, color: ThemeTokens.glassBorderColor(this.store.isDark) })
-                      .enabled(!this.testingBridge && this.draftBridgeUrl.trim().length > 0)
-                      .opacity(!this.testingBridge && this.draftBridgeUrl.trim().length > 0 ? 1 : 0.5)
-                      .onClick(() => {
-                        this.runRemoteBridgeTest();
-                      })
-                    }
-                    .width('100%')
-                    .justifyContent(FlexAlign.End)
-                    .padding({ top: 2 })
-
-                    // Inline Test Result Banner
-                    if (this.bridgeTestOk) {
-                      Row({ space: 7 }) {
-                        SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
-                          .fontSize(14)
-                          .fontColor([ThemeTokens.statusSuccessText(this.store.isDark)])
-                        Text(this.formatBridgeToolsSummary())
-                          .fontSize(ThemeTokens.FONT_MICRO)
-                          .fontWeight(600)
-                          .fontColor(ThemeTokens.statusSuccessText(this.store.isDark))
-                          .layoutWeight(1)
-                          .maxLines(2)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      }
-                      .width('100%')
-                      .alignItems(VerticalAlign.Center)
-                      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-                      .borderRadius(ThemeTokens.RADIUS_SM)
-                      .backgroundColor(ThemeTokens.statusSuccessBg(this.store.isDark))
-                      .border({ width: 0.6, color: ThemeTokens.statusSuccessBorder(this.store.isDark) })
-                    } else if (this.bridgeTestError.length > 0) {
-                      Row({ space: 7 }) {
-                        SymbolGlyph($r('sys.symbol.exclamationmark_triangle'))
-                          .fontSize(14)
-                          .fontColor([$r('app.color.accent_rose')])
-                        Text(this.bridgeTestError)
-                          .fontSize(ThemeTokens.FONT_MICRO)
-                          .fontColor($r('app.color.accent_rose'))
-                          .layoutWeight(1)
-                          .maxLines(3)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      }
-                      .width('100%')
-                      .alignItems(VerticalAlign.Center)
-                      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-                      .borderRadius(ThemeTokens.RADIUS_SM)
-                      .backgroundColor(ThemeTokens.statusDangerBg(this.store.isDark))
-                      .border({ width: 0.6, color: ThemeTokens.statusDangerBorder(this.store.isDark) })
-                    }
-                  }
-                  .width('100%')
-                  .padding({ left: 14, right: 14, top: 10, bottom: 13 })
-                }
-              }
-              .width('100%')
-              .padding({ top: 2, bottom: 2 })
-              .borderRadius(ThemeTokens.RADIUS_LG)
-              .backgroundColor($r('app.color.surface_card'))
-              .border({ width: 0.8, color: ThemeTokens.rimBorderColor(this.store.isDark) })
-              .shadow({
-                radius: 16,
-                color: ThemeTokens.glassShadowColor(this.store.isDark),
-                offsetX: 0,
-                offsetY: 5
-              })
-            }
-            .width('100%')
+            // Storage & About
 
             // Group 5: Storage & Cache
             Column() {

@@ -107,9 +107,7 @@ export class SettingsStore {
           Number.isFinite(parsed.pluginsCheckedAt) && parsed.pluginsCheckedAt >= 0
           ? parsed.pluginsCheckedAt
           : 0,
-        pluginUpdates: updates,
-        remoteBridgeUrl: typeof parsed.remoteBridgeUrl === 'string' ? parsed.remoteBridgeUrl : defaults.remoteBridgeUrl,
-        remoteBridgeToken: typeof parsed.remoteBridgeToken === 'string' ? parsed.remoteBridgeToken : defaults.remoteBridgeToken
+        pluginUpdates: updates
       };
     } catch (_) {
       return defaults;

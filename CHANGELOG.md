@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.1.4 (2026-12-25)
+
+### 优化与精简（Improvements）
+- **移动端插件兼容性自动过滤与保护**：
+  - 社区商店检索（`topic:mygo-music-plugin`）自动并发校验各插件仓库的 `plugin.json` `permissions.process`，隐藏需要桌面本地程序 / CLI 的不兼容仓库（如外置 helper 进程、桌面歌词/状态栏/WASAPI 等）及缺少根目录 `plugin.json` 的仓库，仅展示纯网络请求插件及已内置兼容 `ffmpeg` / `yt-dlp` 的音源插件；支持自动跨页补齐并保留手动刷新绕过缓存能力。
+  - GitHub 仓库与本地 `.zip` 手动安装增加安装前强拦截与明确双语提示；对升级前手机上**已安装**的不兼容旧插件自动锁定禁用、禁止重新启用、跳过更新检查并保留一键卸载入口。
+- **彻底移除远端依赖桥接与插件诊断日志**：下线实用性较低的「远端辅助服务（`molly-helper-bridge`）」及设置页对应入口，移除插件页「诊断日志」面板及主线程 `@Trace pluginLogs` 内存开销，界面与代码更轻量纯粹。
+- **封面切换与音源切源流畅度提升**：优化 `CoverArt` 切源监听与 `AppStore.switchSource()` 异步设置落盘及错峰加载歌单/最近播放，切源动效更跟手顺滑。
+
+### 修复（Fixes）
+- **修复插件行启停与更新徽章未即时响应**：`InstalledPluginRow` 改为从 `@Trace store.sources` 实时解析当前插件状态，修复关闭插件开关后无法再次打开、检查更新后按钮未即时刷新的问题。
+- **修复禁用状态下编辑兼容插件配置报错**：`PluginSource.setSetting()` 在禁用时仅持久化本地配置、不强制拉起 VM 触发 `invoke()`，重新启用时自动注入最新配置；同时为布尔开关与下拉选择器补齐异常回滚与提示。
+- **修复插件更新按钮双 `v` 前缀与网络错误 `[object Object]`**：统一 `formatVersionTag()`（`更新 v0.1.11`）与 `formatErrorMessage()`（完整呈现鸿蒙 `BusinessError` 错误信息与错误码）。
+
+### 文档与资源（Docs & Assets）
+- **新增 50:29 应用商店浅色液态玻璃头图**：[`assets/store_header_50x29_1500x870.png`](assets/store_header_50x29_1500x870.png)（`1500×870` PNG）。
+
 ## v0.1.3 (2026-12-22)
 
 ### 新增（Features）

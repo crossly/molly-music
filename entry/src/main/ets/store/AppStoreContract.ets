@@ -22,7 +22,6 @@ export interface DetailRoute {
 export interface PluginHostCallbacks {
   onSignInPrompt: (pluginId: string, prompt: SignInPrompt) => void;
   onWebSignIn: (pluginId: string, opts: WebSignInOptions) => Promise<string>;
-  onLog: (pluginId: string, level: string, message: string) => void;
   getLanguage: () => 'zh-CN' | 'en';
 }
 
@@ -30,13 +29,6 @@ export interface CommunitySearchPage {
   items: CommunityPlugin[];
   total: number;
   more: boolean;
-}
-
-export interface PluginLogEntry {
-  time: number;
-  pluginId: string;
-  level: string;
-  message: string;
 }
 
 export interface SignInModalState {

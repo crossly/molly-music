@@ -275,8 +275,16 @@ export struct CoverArt {
     return 1024;
   }
 
-  @Monitor('url', 'sourceId', 'skipPluginHeaders', 'store.activeSourceId')
+  @Monitor('url', 'sourceId', 'skipPluginHeaders')
   onUrlOrSourceChange(): void {
+    this.syncImageLoad();
+  }
+
+  @Monitor('store.activeSourceId')
+  onActiveSourceChange(): void {
+    if (this.sourceId.length > 0 || this.skipPluginHeaders) {
+      return;
+    }
     this.syncImageLoad();
   }
 

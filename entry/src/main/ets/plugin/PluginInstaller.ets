@@ -15,9 +15,14 @@ import {
 } from '../model/MusicModels';
 import { CommunitySearchPage } from '../store/AppStoreContract';
 import { stringToUtf8Bytes, utf8BytesToString } from './CryptoUtil';
-import { parseManifest } from './PluginManifest';
+import {
+  analyzeProcessCompatibility,
+  parseManifest,
+  parseRawProcessPermissions
+} from './PluginManifest';
 import { PluginSource } from './PluginSource';
 import { wrapPluginModule } from './PluginTranspiler';
+import { formatErrorMessage } from './PluginWorkerHelpers';
 import { patternCoveredByNetwork } from './RequestHeadersEngine';
 
 const GITHUB_USER_AGENT = 'MollyMusic-HarmonyOS/1.0';
@@ -76,6 +81,7 @@ interface RawGitHubOwner {
 interface RawGitHubRepoItem {
   full_name?: string;
   name?: string;
+  default_branch?: string;
   description?: string | null;
   stargazers_count?: number;
   pushed_at?: string;
@@ -83,6 +89,164 @@ interface RawGitHubRepoItem {
   owner?: RawGitHubOwner;
   homepage?: string | null;
   html_url?: string;
+}
+
+interface RepoCompatCacheEntry {
+  checkedAt: number;
+  compatible: boolean;
+}
+
+const REPO_COMPAT_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+const REPO_COMPAT_CACHE_MAX = 300;
+const REPO_COMPAT_CONCURRENCY = 6;
+const repoCompatCache: Map<string, RepoCompatCacheEntry> = new Map<string, RepoCompatCacheEntry>();
+
+interface RepoCompatCheckResult {
+  compatible: boolean;
+  decided: boolean;
+}
+
+interface FilterReposResult {
+  items: RawGitHubRepoItem[];
+  hasUndecided: boolean;
+}
+
+function isKnownDesktopOnlyRepoMetadata(item: RawGitHubRepoItem): boolean {
+  const haystack = `${item.full_name ?? ''} ${item.name ?? ''}`.toLowerCase();
+  const blockedKeywords: string[] = [
+    'taskbar-lyrics',
+    'discord-presence',
+    'discord-mygo',
+    'status-bar',
+    'wasapi',
+    'identify-songs',
+    'global-hotkeys'
+  ];
+  for (let i = 0; i < blockedKeywords.length; i++) {
+    if (haystack.indexOf(blockedKeywords[i]) >= 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function checkRepoManifestCompatible(
+  repoFullName: string,
+  defaultBranch: string,
+  bypassCache: boolean = false
+): Promise<RepoCompatCheckResult> {
+  const key = repoFullName.toLowerCase();
+  if (!bypassCache) {
+    const cached = repoCompatCache.get(key);
+    if (cached !== undefined && Date.now() - cached.checkedAt < REPO_COMPAT_CACHE_TTL_MS) {
+      return { compatible: cached.compatible, decided: true };
+    }
+  }
+
+  const branch = defaultBranch.trim().length > 0 ? defaultBranch.trim() : 'main';
+  const encodedBranch = branch
+    .split('/')
+    .map((seg: string): string => encodeURIComponent(seg))
+    .join('/');
+  const rawUrl = `https://raw.githubusercontent.com/${repoFullName}/${encodedBranch}/plugin.json`;
+  const req = http.createHttp();
+  let decided = false;
+  let compatible = true;
+  try {
+    const headers: Record<string, string> = {
+      'Accept': 'application/json, text/plain, */*',
+      'User-Agent': GITHUB_USER_AGENT
+    };
+    const options: http.HttpRequestOptions = {
+      method: http.RequestMethod.GET,
+      header: headers,
+      expectDataType: http.HttpDataType.STRING,
+      connectTimeout: 4500,
+      readTimeout: 6000,
+      maxLimit: 256 * 1024
+    };
+    const resp = await req.request(rawUrl, options);
+    const status = Number(resp.responseCode);
+    const body = typeof resp.result === 'string' ? resp.result : '';
+    if (status === 404) {
+      // No root plugin.json — cannot be installed directly
+      compatible = false;
+      decided = true;
+    } else if (status >= 200 && status < 300 && body.length > 0) {
+      const procList = parseRawProcessPermissions(body);
+      if (procList === null) {
+        compatible = false;
+      } else {
+        compatible = analyzeProcessCompatibility(procList).supported;
+      }
+      decided = true;
+    }
+  } catch (_) {
+    // Transient network error: keep item in list; prepareFromZipInternal enforces final check on install
+  } finally {
+    try {
+      req.destroy();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  if (decided) {
+    if (repoCompatCache.size >= REPO_COMPAT_CACHE_MAX) {
+      repoCompatCache.clear();
+    }
+    repoCompatCache.set(key, { checkedAt: Date.now(), compatible });
+  }
+  return { compatible, decided };
+}
+
+async function filterCompatibleRepos(
+  rawItems: RawGitHubRepoItem[],
+  bypassCache: boolean = false
+): Promise<FilterReposResult> {
+  const candidates: RawGitHubRepoItem[] = [];
+  for (let i = 0; i < rawItems.length; i++) {
+    const it = rawItems[i];
+    if (!it || typeof it.full_name !== 'string' || it.full_name.length === 0) {
+      continue;
+    }
+    if (isKnownDesktopOnlyRepoMetadata(it)) {
+      continue;
+    }
+    candidates.push(it);
+  }
+
+  const keepFlags: boolean[] = new Array<boolean>(candidates.length).fill(true);
+  let hasUndecided = false;
+  let cursor = 0;
+  const workerCount = Math.min(REPO_COMPAT_CONCURRENCY, candidates.length);
+  const workers: Promise<void>[] = [];
+  for (let w = 0; w < workerCount; w++) {
+    workers.push(
+      (async (): Promise<void> => {
+        while (cursor < candidates.length) {
+          const idx = cursor++;
+          const it = candidates[idx];
+          const fullName = it.full_name ?? '';
+          const branch = typeof it.default_branch === 'string' ? it.default_branch : 'main';
+          const check = await checkRepoManifestCompatible(fullName, branch, bypassCache);
+          keepFlags[idx] = check.compatible;
+          if (!check.decided) {
+            hasUndecided = true;
+          }
+        }
+      })()
+    );
+  }
+  await Promise.all(workers);
+
+  const kept: RawGitHubRepoItem[] = [];
+  for (let i = 0; i < candidates.length; i++) {
+    if (keepFlags[i]) {
+      kept.push(candidates[i]);
+    }
+  }
+  return { items: kept, hasUndecided };
 }
 
 interface RawGitHubSearchResponse {
@@ -371,6 +535,8 @@ async function httpGetJson(url: string): Promise<HttpTextResult> {
     const status = Number(resp.responseCode);
     const body = typeof resp.result === 'string' ? resp.result : '';
     return { status, body };
+  } catch (err) {
+    throw new Error(formatErrorMessage(err as Object));
   } finally {
     try {
       req.destroy();
@@ -420,8 +586,10 @@ async function httpDownloadToFile(url: string, destPath: string): Promise<void> 
     } catch (writeErr) {
       safeCloseFile(file);
       safeUnlink(tmpPath);
-      throw writeErr instanceof Error ? writeErr : new Error(String(writeErr));
+      throw new Error(formatErrorMessage(writeErr as Object));
     }
+  } catch (err) {
+    throw new Error(formatErrorMessage(err as Object));
   } finally {
     try {
       req.destroy();
@@ -433,14 +601,17 @@ async function httpDownloadToFile(url: string, destPath: string): Promise<void> 
 
 export async function searchCommunityPlugins(
   query: string,
-  page: number
+  page: number,
+  forceRefresh: boolean = false
 ): Promise<CommunitySearchPage> {
   const safePage = page > 0 ? Math.floor(page) : 1;
   const trimmedQuery = query.trim();
   const cacheKey = `${trimmedQuery.toLowerCase()}::${safePage}`;
-  const cached = searchCache.get(cacheKey);
-  if (cached !== undefined && Date.now() - cached.fetchedAt < SEARCH_CACHE_TTL_MS) {
-    return cached.page;
+  if (!forceRefresh) {
+    const cached = searchCache.get(cacheKey);
+    if (cached !== undefined && Date.now() - cached.fetchedAt < SEARCH_CACHE_TTL_MS) {
+      return cached.page;
+    }
   }
 
   const qParts = trimmedQuery.length > 0
@@ -462,37 +633,41 @@ export async function searchCommunityPlugins(
     throw new Error('GitHub search returned invalid JSON');
   }
   const total = typeof parsed.total_count === 'number' ? parsed.total_count : 0;
+  const rawItems: RawGitHubRepoItem[] = Array.isArray(parsed.items) ? parsed.items : [];
+  const rawCount = rawItems.length;
+  const filterRes = await filterCompatibleRepos(rawItems, forceRefresh);
+  const compatibleItems = filterRes.items;
   const items: CommunityPlugin[] = [];
-  if (Array.isArray(parsed.items)) {
-    for (let i = 0; i < parsed.items.length; i++) {
-      const it = parsed.items[i];
-      if (!it || typeof it.full_name !== 'string') {
-        continue;
-      }
-      const repoName = it.name ?? it.full_name;
-      items.push({
-        repo: it.full_name,
-        name: repoName,
-        shortName: shortPluginName(repoName),
-        description: typeof it.description === 'string' ? it.description : '',
-        stars: typeof it.stargazers_count === 'number' ? it.stargazers_count : 0,
-        updatedAt: it.pushed_at ?? it.updated_at ?? '',
-        avatarUrl: it.owner?.avatar_url ?? '',
-        homepage: typeof it.homepage === 'string' ? it.homepage : '',
-        htmlUrl: it.html_url ?? `https://github.com/${it.full_name}`
-      });
+  for (let i = 0; i < compatibleItems.length; i++) {
+    const it = compatibleItems[i];
+    if (!it || typeof it.full_name !== 'string') {
+      continue;
     }
+    const repoName = it.name ?? it.full_name;
+    items.push({
+      repo: it.full_name,
+      name: repoName,
+      shortName: shortPluginName(repoName),
+      description: typeof it.description === 'string' ? it.description : '',
+      stars: typeof it.stargazers_count === 'number' ? it.stargazers_count : 0,
+      updatedAt: it.pushed_at ?? it.updated_at ?? '',
+      avatarUrl: it.owner?.avatar_url ?? '',
+      homepage: typeof it.homepage === 'string' ? it.homepage : '',
+      htmlUrl: it.html_url ?? `https://github.com/${it.full_name}`
+    });
   }
 
   const result: CommunitySearchPage = {
     items,
     total,
-    more: safePage * SEARCH_PER_PAGE < total && items.length === SEARCH_PER_PAGE
+    more: safePage * SEARCH_PER_PAGE < total && rawCount === SEARCH_PER_PAGE
   };
-  if (searchCache.size >= SEARCH_CACHE_MAX) {
-    searchCache.clear();
+  if (!filterRes.hasUndecided) {
+    if (searchCache.size >= SEARCH_CACHE_MAX) {
+      searchCache.clear();
+    }
+    searchCache.set(cacheKey, { fetchedAt: Date.now(), page: result });
   }
-  searchCache.set(cacheKey, { fetchedAt: Date.now(), page: result });
   return result;
 }
 
@@ -970,7 +1145,8 @@ async function prepareFromZipInternal(
   stagingDir: string,
   repo: string,
   version: string,
-  existing?: PluginSource
+  existing?: PluginSource,
+  language: 'zh-CN' | 'en' = 'zh-CN'
 ): Promise<PendingPluginInstall> {
   try {
     validateZipEntriesSafe(stagingZipPath);
@@ -985,6 +1161,13 @@ async function prepareFromZipInternal(
     }
     const manifestText = fs.readTextSync(`${pluginRoot}/plugin.json`);
     const manifest = parseManifest(manifestText, pluginRoot);
+    const procCompat = analyzeProcessCompatibility(manifest.permissions.process);
+    if (!procCompat.supported) {
+      const binsPreview = procCompat.unsupportedBins.slice(0, 3).join(', ');
+      throw new Error(language === 'zh-CN'
+        ? `该插件依赖电脑端本地程序（${binsPreview}），暂不支持在手机端运行`
+        : `Desktop-only plugin (${binsPreview}) is not supported on mobile`);
+    }
     validatePluginSyntax(`${pluginRoot}/${manifest.main}`, manifest.main);
 
     const matchedExisting = existing && existing.id === manifest.id ? existing : undefined;
@@ -1041,7 +1224,8 @@ async function prepareFromZipInternal(
 export async function prepareFromRepo(
   repoInput: string,
   pluginsDir: string,
-  existing?: PluginSource
+  existing?: PluginSource,
+  language: 'zh-CN' | 'en' = 'zh-CN'
 ): Promise<PendingPluginInstall> {
   const repo = parseGitHubRepo(repoInput);
   const latest = await fetchLatestRelease(repo);
@@ -1055,16 +1239,17 @@ export async function prepareFromRepo(
     await httpDownloadToFile(latest.downloadUrl, zipPath);
   } catch (e) {
     removeDirectoryRecursive(stagingDir);
-    throw e instanceof Error ? e : new Error(String(e));
+    throw e instanceof Error ? e : new Error(formatErrorMessage(e as Object));
   }
 
-  return prepareFromZipInternal(zipPath, stagingDir, repo, latest.version, existing);
+  return prepareFromZipInternal(zipPath, stagingDir, repo, latest.version, existing, language);
 }
 
 export async function prepareFromZip(
   zipPath: string,
   pluginsDir: string,
-  existing?: PluginSource
+  existing?: PluginSource,
+  language: 'zh-CN' | 'en' = 'zh-CN'
 ): Promise<PendingPluginInstall> {
   if (!pathExists(zipPath)) {
     throw new Error(`ZIP file not found: ${zipPath}`);
@@ -1078,10 +1263,10 @@ export async function prepareFromZip(
     fs.copyFileSync(zipPath, localZip);
   } catch (e) {
     removeDirectoryRecursive(stagingDir);
-    throw e instanceof Error ? e : new Error(String(e));
+    throw e instanceof Error ? e : new Error(formatErrorMessage(e as Object));
   }
 
-  return prepareFromZipInternal(localZip, stagingDir, '', '', existing);
+  return prepareFromZipInternal(localZip, stagingDir, '', '', existing, language);
 }
 
 export function swapStagingWithBackup(

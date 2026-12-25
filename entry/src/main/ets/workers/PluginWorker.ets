@@ -64,7 +64,8 @@ import {
   TextPayload,
   TimerPayload,
   UrlPayload,
-  writeFileAtomic
+  writeFileAtomic,
+  formatErrorMessage
 } from '../plugin/PluginWorkerHelpers';
 
 const LOG_DOMAIN = 0x0001;
@@ -79,7 +80,6 @@ interface WorkerVMState {
   dataDir: string;
   networkPermissions: string[];
   processPermissions: string[];
-  hasRemoteBridge: boolean;
   language: string;
   localeDict: Record<string, string> | undefined;
   settingsMap: Map<string, string>;
@@ -305,7 +305,7 @@ async function runFetchWithRedirects(state: WorkerVMState, callbackId: number, p
     try {
       response = await req.request(currentUrl, options);
     } catch (reqErr) {
-      const msg = reqErr instanceof Error ? reqErr.message : String(reqErr);
+      const msg = formatErrorMessage(reqErr as Object);
       throw new Error(`HTTP request failed: ${msg}`);
     } finally {
       try {
@@ -823,7 +823,7 @@ function handleHostSync(state: WorkerVMState, op: string, payloadJson: string): 
         return JSON.stringify(asyncReply);
       }
 
-      if (baseCmd.startsWith('cover-') || state.hasRemoteBridge) {
+      if (baseCmd.startsWith('cover-')) {
         const asyncReply: SpawnVirtualReply = { ok: true, mode: 'async_exec' };
         return JSON.stringify(asyncReply);
       }
@@ -874,7 +874,7 @@ function handleHostSync(state: WorkerVMState, op: string, payloadJson: string): 
 
     return hostErrorJson(`Unknown host op: ${op}`);
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
+    const msg = formatErrorMessage(e as Object);
     return hostErrorJson(msg);
   }
 }
@@ -914,7 +914,6 @@ function handleCreate(msg: MainToWorkerMsg): void {
     dataDir,
     networkPermissions: Array.isArray(msg.networkPermissions) ? msg.networkPermissions : [],
     processPermissions: Array.isArray(msg.processPermissions) ? msg.processPermissions : [],
-    hasRemoteBridge: msg.hasRemoteBridge === true,
     language: msg.language ?? 'zh-CN',
     localeDict,
     settingsMap: parseStringRecordToMap(msg.settingsJson),
@@ -983,7 +982,7 @@ function handleCreate(msg: MainToWorkerMsg): void {
     postToMain({ type: 'created', vmId, gen, ok: true });
   } catch (e) {
     destroyVmState(vmId);
-    const errMsg = e instanceof Error ? e.message : String(e);
+    const errMsg = formatErrorMessage(e as Object);
     postToMain({ type: 'created', vmId, gen, ok: false, error: `Failed to load plugin "${pluginId}": ${errMsg}` });
   }
 }
@@ -1024,7 +1023,7 @@ function handleCall(msg: MainToWorkerMsg): void {
     }
   } catch (e) {
     destroyVmState(vmId);
-    const errMsg = e instanceof Error ? e.message : String(e);
+    const errMsg = formatErrorMessage(e as Object);
     postToMain({
       type: 'call_done',
       vmId,
@@ -1078,13 +1077,6 @@ workerPort.onmessage = (event: MessageEvents): void => {
         } else {
           state.settingsMap.set(key, value);
         }
-      }
-      break;
-    }
-    case 'set_remote_bridge': {
-      const state = vms.get(msg.vmId ?? '');
-      if (state !== undefined && !state.destroyed && state.gen === (msg.gen ?? 0)) {
-        state.hasRemoteBridge = msg.hasRemoteBridge === true;
       }
       break;
     }

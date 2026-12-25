@@ -6,14 +6,15 @@ import {
   PluginSettingOption,
   SourceInfo
 } from '../model/MusicModels';
-import { PluginLogEntry } from '../store/AppStoreContract';
 import { ThemeTokens } from '../common/ThemeTokens';
 import { MotionTokens } from '../common/MotionTokens';
 import { I18n } from '../common/I18n';
+import { analyzeProcessCompatibility, formatVersionTag } from '../plugin/PluginManifest';
+import { formatErrorMessage } from '../plugin/PluginWorkerHelpers';
 import { AppStore } from '../store/AppStore';
 import { CoverArt } from '../components/CoverArt';
 
-type ProcessCompatKind = 'none' | 'native' | 'innertube' | 'bridgeReady' | 'bridgeNeeded';
+type ProcessCompatKind = 'none' | 'native' | 'innertube' | 'unsupported';
 
 interface ProcessCompatTag {
   kind: ProcessCompatKind;
@@ -43,8 +44,18 @@ struct InstalledPluginRow {
   private readonly collapsedHostLimit: number = 6;
   private store: AppStore = AppStore.instance();
 
+  private liveInfo(): SourceInfo {
+    const list = this.store.sources;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === this.info.id) {
+        return list[i];
+      }
+    }
+    return this.info;
+  }
+
   private visibleNetworkHosts(): string[] {
-    const hosts = this.info.permissions.network;
+    const hosts = this.liveInfo().permissions.network;
     if (this.showAllHosts || hosts.length <= this.collapsedHostLimit) {
       return hosts;
     }
@@ -60,17 +71,19 @@ struct InstalledPluginRow {
   }
 
   private isActive(): boolean {
-    return this.info.id === this.store.activeSourceId;
+    return this.liveInfo().id === this.store.activeSourceId;
   }
 
   private hasUpdate(): boolean {
-    return this.info.updateVersion !== undefined &&
-      this.info.updateVersion.length > 0 &&
-      this.info.repo.length > 0;
+    const cur = this.liveInfo();
+    return !this.isUnsupportedDesktopPlugin() &&
+      cur.updateVersion !== undefined &&
+      cur.updateVersion.length > 0 &&
+      cur.repo.length > 0;
   }
 
   private iconUri(): string {
-    const raw = this.info.iconPath;
+    const raw = this.liveInfo().iconPath;
     if (!raw || raw.length === 0) {
       return '';
     }
@@ -81,7 +94,7 @@ struct InstalledPluginRow {
   }
 
   private shortRepoName(): string {
-    const repo = this.info.repo.trim();
+    const repo = this.liveInfo().repo.trim();
     if (repo.length === 0) {
       return '';
     }
@@ -97,56 +110,22 @@ struct InstalledPluginRow {
     if (!list || list.length === 0) {
       return { kind: 'none', label: '', isEmerald: true };
     }
-    let hasFfmpeg = false;
-    let hasYtdlp = false;
-    let hasCover = false;
-    let hasDesktopBin = false;
-    for (let i = 0; i < list.length; i++) {
-      const raw = list[i].trim();
-      if (raw.length === 0) {
-        continue;
-      }
-      let base = raw;
-      const slash = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'));
-      if (slash >= 0 && slash + 1 < base.length) {
-        base = base.substring(slash + 1);
-      }
-      const lower = base.toLowerCase();
-      const cmd = lower.endsWith('.exe') ? lower.substring(0, lower.length - 4) : lower;
-      if (cmd.indexOf('ffmpeg') >= 0) {
-        hasFfmpeg = true;
-      } else if (cmd.indexOf('yt-dlp') >= 0) {
-        hasYtdlp = true;
-      } else if (cmd.startsWith('cover-') || cmd === 'cover') {
-        hasCover = true;
-      } else if (cmd === 'node' || cmd === 'deno' || cmd === 'bun') {
-        // JS runtime hint — handled by host / shims
-      } else if (cmd.length > 0) {
-        hasDesktopBin = true;
-      }
-    }
-    if (hasDesktopBin) {
-      if (this.store.settings.remoteBridgeUrl.trim().length > 0) {
-        return {
-          kind: 'bridgeReady',
-          label: this.isZh() ? '远端已连接' : 'Remote Ready',
-          isEmerald: true
-        };
-      }
+    const report = analyzeProcessCompatibility(list);
+    if (!report.supported) {
       return {
-        kind: 'bridgeNeeded',
-        label: this.isZh() ? '需远端服务' : 'Needs Remote',
+        kind: 'unsupported',
+        label: this.isZh() ? '不兼容' : 'Unsupported',
         isEmerald: false
       };
     }
-    if (hasYtdlp) {
+    if (report.hasYtdlp) {
       return {
         kind: 'innertube',
         label: this.isZh() ? '内置支持' : 'Built-in',
         isEmerald: true
       };
     }
-    if (hasFfmpeg || hasCover) {
+    if (report.hasFfmpeg || report.hasCover) {
       return {
         kind: 'native',
         label: this.isZh() ? '直接播放' : 'Direct Play',
@@ -169,51 +148,57 @@ struct InstalledPluginRow {
         ? `音频解码 (${listStr})：由系统直接播放，无需额外依赖`
         : `Audio decoding (${listStr}): Played directly by the system, no extra setup needed`;
     }
-    if (tag.kind === 'bridgeReady') {
+    if (tag.kind === 'unsupported') {
       return this.isZh()
-        ? `外部工具 (${listStr})：将通过已连接的远端服务运行`
-        : `External tools (${listStr}): Runs via your connected remote helper`;
-    }
-    if (tag.kind === 'bridgeNeeded') {
-      return this.isZh()
-        ? `外部工具 (${listStr})：需在「设置 → 远端服务」连接电脑或 NAS 运行`
-        : `External tools (${listStr}): Connect a computer or NAS in Settings → Remote Helper`;
+        ? `外部工具 (${listStr})：依赖桌面本地程序，暂不支持在手机端运行`
+        : `External tools (${listStr}): Requires desktop binaries and cannot run on mobile`;
     }
     return `${I18n.t('plugins.processPerm')}: ${listStr}`;
   }
 
   private canSignIn(): boolean {
-    if (!this.info.enabled) {
+    const cur = this.liveInfo();
+    if (!cur.enabled) {
       return false;
     }
-    const src = this.store.getSource(this.info.id);
+    const src = this.store.getSource(cur.id);
     return src !== null && src.can('signIn');
   }
 
   private canSignOut(): boolean {
-    const src = this.store.getSource(this.info.id);
+    const src = this.store.getSource(this.liveInfo().id);
     return src !== null && src.can('signOut');
   }
 
   private pluginAccount(): Account | null {
-    if (!this.info.enabled) {
+    const cur = this.liveInfo();
+    if (!cur.enabled) {
       return null;
     }
-    return this.store.accountForSource(this.info.id);
+    return this.store.accountForSource(cur.id);
   }
 
   private hasExpandableDetails(): boolean {
-    return this.info.settings.length > 0 ||
-      this.info.permissions.network.length > 0 ||
-      this.info.permissions.process.length > 0;
+    const cur = this.liveInfo();
+    return cur.settings.length > 0 ||
+      cur.permissions.network.length > 0 ||
+      cur.permissions.process.length > 0;
   }
 
   private canRemove(): boolean {
-    return !this.info.isLocal && this.info.id !== 'demo';
+    const cur = this.liveInfo();
+    return !cur.isLocal && cur.id !== 'demo';
+  }
+
+  private isUnsupportedDesktopPlugin(): boolean {
+    return !analyzeProcessCompatibility(this.liveInfo().permissions.process).supported;
   }
 
   private hasActionStrip(): boolean {
-    const showSwitch = this.info.enabled && !this.isActive();
+    if (this.isUnsupportedDesktopPlugin()) {
+      return this.canRemove();
+    }
+    const showSwitch = this.liveInfo().enabled && !this.isActive();
     return showSwitch ||
       this.pluginAccount() !== null ||
       this.canSignIn() ||
@@ -223,11 +208,12 @@ struct InstalledPluginRow {
   }
 
   private triggerUpdate(): void {
-    if (this.updating || this.info.repo.length === 0) {
+    const repo = this.liveInfo().repo;
+    if (this.updating || repo.length === 0) {
       return;
     }
     this.updating = true;
-    this.store.startInstallRepo(this.info.repo).then(() => {
+    this.store.startInstallRepo(repo).then(() => {
       this.updating = false;
     }).catch(() => {
       this.updating = false;
@@ -235,10 +221,11 @@ struct InstalledPluginRow {
   }
 
   private loadDrafts(): void {
+    const cur = this.liveInfo();
     const map: Record<string, string> = {};
-    for (let i = 0; i < this.info.settings.length; i++) {
-      const def = this.info.settings[i];
-      map[def.key] = this.store.getPluginSetting(this.info.id, def.key);
+    for (let i = 0; i < cur.settings.length; i++) {
+      const def = cur.settings[i];
+      map[def.key] = this.store.getPluginSetting(cur.id, def.key);
     }
     this.drafts = map;
     this.dirtyKeys = [];
@@ -246,26 +233,27 @@ struct InstalledPluginRow {
 
   private draftValue(key: string): string {
     const v = this.drafts[key];
-    return v !== undefined ? v : this.store.getPluginSetting(this.info.id, key);
+    return v !== undefined ? v : this.store.getPluginSetting(this.liveInfo().id, key);
   }
 
   private updateDraft(key: string, val: string): void {
+    const cur = this.liveInfo();
     const next: Record<string, string> = {};
-    const defs = this.info.settings;
+    const defs = cur.settings;
     for (let i = 0; i < defs.length; i++) {
       const k = defs[i].key;
       next[k] = k === key ? val : this.draftValue(k);
     }
     this.drafts = next;
 
-    const saved = this.store.getPluginSetting(this.info.id, key);
+    const saved = this.store.getPluginSetting(cur.id, key);
     const nextDirty: string[] = [];
     for (let i = 0; i < defs.length; i++) {
       const def = defs[i];
       if (def.type === 'text' || def.type === 'password') {
-        const cur = next[def.key] ?? '';
-        const orig = def.key === key ? saved : this.store.getPluginSetting(this.info.id, def.key);
-        if (cur !== orig) {
+        const curVal = next[def.key] ?? '';
+        const orig = def.key === key ? saved : this.store.getPluginSetting(cur.id, def.key);
+        if (curVal !== orig) {
           nextDirty.push(def.key);
         }
       }
@@ -274,9 +262,10 @@ struct InstalledPluginRow {
   }
 
   private toggleReveal(key: string): void {
+    const defs = this.liveInfo().settings;
     const next: Record<string, boolean> = {};
-    for (let i = 0; i < this.info.settings.length; i++) {
-      const k = this.info.settings[i].key;
+    for (let i = 0; i < defs.length; i++) {
+      const k = defs[i].key;
       next[k] = this.revealedPasswords[k] === true;
     }
     next[key] = !next[key];
@@ -287,21 +276,22 @@ struct InstalledPluginRow {
     if (this.dirtyKeys.length === 0 || this.saving) {
       return;
     }
+    const pluginId = this.liveInfo().id;
     this.saving = true;
     const keysToSave = this.dirtyKeys.slice();
     let chain: Promise<void> = Promise.resolve();
     for (let i = 0; i < keysToSave.length; i++) {
       const k = keysToSave[i];
       const v = this.draftValue(k);
-      chain = chain.then(() => this.store.setPluginSetting(this.info.id, k, v));
+      chain = chain.then(() => this.store.setPluginSetting(pluginId, k, v));
     }
     chain.then(() => {
       this.saving = false;
       this.dirtyKeys = [];
       this.store.showToast(I18n.t('common.done'));
-    }).catch((err: Error) => {
+    }).catch((err: Object) => {
       this.saving = false;
-      this.store.showToast(err.message);
+      this.store.showToast(formatErrorMessage(err));
     });
   }
 
@@ -386,14 +376,14 @@ struct InstalledPluginRow {
       if (this.canSignIn()) {
         MenuItem({ content: this.isZh() ? '重新登录' : 'Re-sign In' })
           .onClick(() => {
-            this.store.startSignIn(this.info.id);
+            this.store.startSignIn(this.liveInfo().id);
           })
       }
       if (this.canSignOut()) {
         MenuItem({ content: I18n.t('account.signOut') })
           .contentFontColor($r('app.color.accent_rose'))
           .onClick(() => {
-            this.onRequestSignOut(this.info);
+            this.onRequestSignOut(this.liveInfo());
           })
       }
     }
@@ -414,7 +404,7 @@ struct InstalledPluginRow {
                 this.iconFailed = true;
               })
           } else {
-            SymbolGlyph(this.info.isLocal ? $r('sys.symbol.folder_fill') : $r('sys.symbol.square_grid_2x2'))
+            SymbolGlyph(this.liveInfo().isLocal ? $r('sys.symbol.folder_fill') : $r('sys.symbol.square_grid_2x2'))
               .fontSize(19)
               .fontColor([this.isActive()
                 ? $r('app.color.accent_jasmine')
@@ -438,10 +428,10 @@ struct InstalledPluginRow {
         Column({ space: 4 }) {
           // Name + inline status pills
           Row({ space: 6 }) {
-            Text(this.info.name)
+            Text(this.liveInfo().name)
               .fontSize(ThemeTokens.FONT_SUBTITLE)
               .fontWeight(FontWeight.Bold)
-              .fontColor(this.info.enabled ? $r('app.color.text_primary') : $r('app.color.text_tertiary'))
+              .fontColor(this.liveInfo().enabled ? $r('app.color.text_primary') : $r('app.color.text_tertiary'))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .flexShrink(1)
@@ -478,23 +468,23 @@ struct InstalledPluginRow {
 
           // Concise single-line metadata + HarmonyOS native audio compatibility pill
           Row({ space: 6 }) {
-            Text(`v${this.info.version}${this.shortRepoName().length > 0 ? ' · ' + this.shortRepoName() : ''}`)
+            Text(`${formatVersionTag(this.liveInfo().version)}${this.shortRepoName().length > 0 ? ' · ' + this.shortRepoName() : ''}`)
               .fontSize(ThemeTokens.FONT_CAPTION)
               .fontColor($r('app.color.text_secondary'))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .flexShrink(1)
 
-            if (this.processCompatTag(this.info).kind !== 'none') {
-              Text(this.processCompatTag(this.info).label)
+            if (this.processCompatTag(this.liveInfo()).kind !== 'none') {
+              Text(this.processCompatTag(this.liveInfo()).label)
                 .fontSize(ThemeTokens.FONT_NANO)
                 .fontWeight(600)
-                .fontColor(this.processCompatTag(this.info).isEmerald
+                .fontColor(this.processCompatTag(this.liveInfo()).isEmerald
                   ? ThemeTokens.statusSuccessText(this.store.isDark)
                   : ThemeTokens.statusWarningText(this.store.isDark))
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                 .borderRadius(ThemeTokens.RADIUS_PILL)
-                .backgroundColor(this.processCompatTag(this.info).isEmerald
+                .backgroundColor(this.processCompatTag(this.liveInfo()).isEmerald
                   ? ThemeTokens.statusSuccessBg(this.store.isDark)
                   : ThemeTokens.statusWarningBg(this.store.isDark))
             }
@@ -505,12 +495,18 @@ struct InstalledPluginRow {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
 
-        if (!this.info.isLocal) {
-          Toggle({ type: ToggleType.Switch, isOn: this.info.enabled })
+        if (!this.liveInfo().isLocal) {
+          Toggle({ type: ToggleType.Switch, isOn: this.liveInfo().enabled && !this.isUnsupportedDesktopPlugin() })
             .selectedColor($r('app.color.accent_jasmine'))
+            .enabled(!this.isUnsupportedDesktopPlugin())
+            .opacity(this.isUnsupportedDesktopPlugin() ? 0.45 : 1)
             .onChange((isOn: boolean) => {
-              if (isOn !== this.info.enabled) {
-                this.store.togglePluginEnabled(this.info.id);
+              if (this.isUnsupportedDesktopPlugin()) {
+                return;
+              }
+              const cur = this.liveInfo();
+              if (isOn !== cur.enabled) {
+                this.store.togglePluginEnabled(cur.id);
               }
             })
         }
@@ -518,133 +514,157 @@ struct InstalledPluginRow {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
+      if (this.isUnsupportedDesktopPlugin()) {
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.exclamationmark_triangle'))
+            .fontSize(14)
+            .fontColor([ThemeTokens.statusWarningText(this.store.isDark)])
+            .margin({ top: 1 })
+          Text(this.isZh()
+            ? '依赖电脑端本地程序，已自动禁用，建议卸载以释放空间。'
+            : 'Requires desktop binaries. Automatically disabled — uninstall recommended.')
+            .fontSize(ThemeTokens.FONT_MICRO)
+            .fontColor(ThemeTokens.statusWarningText(this.store.isDark))
+            .lineHeight(16)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .borderRadius(ThemeTokens.RADIUS_SM)
+        .backgroundColor(ThemeTokens.statusWarningBg(this.store.isDark))
+        .border({ width: 0.6, color: ThemeTokens.statusWarningBorder(this.store.isDark) })
+      }
+
       // Compact contextual Action Strip
       if (this.hasActionStrip()) {
         Row({ space: 8 }) {
           Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-            // Switch active source
-            if (this.info.enabled && !this.isActive()) {
-              Button({ type: ButtonType.Capsule }) {
-                Text(I18n.t('plugins.useSource'))
-                  .fontSize(ThemeTokens.FONT_CAPTION)
-                  .fontWeight(600)
-                  .fontColor($r('app.color.accent_jasmine'))
-                  .padding({ left: 11, right: 11, top: 5, bottom: 5 })
-              }
-              .height(28)
-              .backgroundColor($r('app.color.accent_jasmine_soft'))
-              .margin({ right: 6, top: 2, bottom: 2 })
-              .onClick(() => {
-                this.store.switchSource(this.info.id);
-              })
-            }
-
-            // Direct 1-tap Auth pill (tracks signed-in state per plugin across switches)
-            if (this.pluginAccount() !== null) {
-              Row({ space: 4 }) {
-                SymbolGlyph($r('sys.symbol.person_crop_circle_fill'))
-                  .fontSize(13)
-                  .fontColor([ThemeTokens.statusSuccessText(this.store.isDark)])
-                Text(`${this.isZh() ? '已登录' : 'Signed in'} · ${this.pluginAccount()!.name}`)
-                  .fontSize(ThemeTokens.FONT_CAPTION)
-                  .fontWeight(600)
-                  .fontColor(ThemeTokens.statusSuccessText(this.store.isDark))
-                  .maxLines(1)
-                  .constraintSize({ maxWidth: 150 })
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-              }
-              .height(28)
-              .padding({ left: 9, right: 10 })
-              .borderRadius(ThemeTokens.RADIUS_PILL)
-              .backgroundColor(ThemeTokens.statusSuccessBg(this.store.isDark))
-              .border({ width: 0.6, color: ThemeTokens.statusSuccessBorder(this.store.isDark) })
-              .margin({ right: 6, top: 2, bottom: 2 })
-              .bindMenu(this.AccountActionMenu)
-            } else if (this.canSignIn()) {
-              Button({ type: ButtonType.Capsule }) {
-                Row({ space: 4 }) {
-                  SymbolGlyph($r('sys.symbol.person'))
-                    .fontSize(12)
-                    .fontColor([$r('app.color.accent_jasmine')])
-                  Text(I18n.t('account.signIn'))
+            if (!this.isUnsupportedDesktopPlugin()) {
+              // Switch active source
+              if (this.liveInfo().enabled && !this.isActive()) {
+                Button({ type: ButtonType.Capsule }) {
+                  Text(I18n.t('plugins.useSource'))
                     .fontSize(ThemeTokens.FONT_CAPTION)
                     .fontWeight(600)
                     .fontColor($r('app.color.accent_jasmine'))
+                    .padding({ left: 11, right: 11, top: 5, bottom: 5 })
                 }
-                .padding({ left: 10, right: 11, top: 4, bottom: 4 })
+                .height(28)
+                .backgroundColor($r('app.color.accent_jasmine_soft'))
+                .margin({ right: 6, top: 2, bottom: 2 })
+                .onClick(() => {
+                  this.store.switchSource(this.liveInfo().id);
+                })
               }
-              .height(28)
-              .backgroundColor($r('app.color.accent_jasmine_soft'))
-              .border({ width: 0.8, color: ThemeTokens.accentBorderColor(this.store.isDark) })
-              .margin({ right: 6, top: 2, bottom: 2 })
-              .onClick(() => {
-                this.store.startSignIn(this.info.id);
-              })
-            }
 
-            // Config / Permissions disclosure pill
-            if (this.hasExpandableDetails()) {
-              Button({ type: ButtonType.Capsule }) {
+              // Direct 1-tap Auth pill (tracks signed-in state per plugin across switches)
+              if (this.pluginAccount() !== null) {
                 Row({ space: 4 }) {
-                  SymbolGlyph(this.info.settings.length > 0
-                    ? $r('sys.symbol.gearshape')
-                    : $r('sys.symbol.info_circle'))
-                    .fontSize(12)
-                    .fontColor([$r('app.color.text_secondary')])
-                  Text(this.info.settings.length > 0
-                    ? (this.isZh() ? '配置' : 'Config')
-                    : (this.isZh() ? '权限' : 'Permissions'))
-                    .fontSize(ThemeTokens.FONT_CAPTION)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.text_primary'))
-                  SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
-                    .fontSize(11)
-                    .fontColor([$r('app.color.text_tertiary')])
-                }
-                .padding({ left: 10, right: 9, top: 5, bottom: 5 })
-              }
-              .height(28)
-              .backgroundColor($r('app.color.surface_elevated'))
-              .margin({ right: 6, top: 2, bottom: 2 })
-              .onClick(() => {
-                const nextExpanded = !this.expanded;
-                if (nextExpanded) {
-                  this.loadDrafts();
-                }
-                MotionTokens.animateSnappy(this.store.settings.reduceMotion, () => {
-                  this.expanded = nextExpanded;
-                });
-              })
-            }
-
-            // Update pill
-            if (this.hasUpdate()) {
-              Button({ type: ButtonType.Capsule }) {
-                Row({ space: 4 }) {
-                  if (this.updating) {
-                    LoadingProgress()
-                      .width(12)
-                      .height(12)
-                      .color('#FFFFFF')
-                  } else {
-                    SymbolGlyph($r('sys.symbol.square_and_arrow_down'))
-                      .fontSize(12)
-                      .fontColor(['#FFFFFF'])
-                  }
-                  Text(`${I18n.t('plugins.update')} v${this.info.updateVersion}`)
+                  SymbolGlyph($r('sys.symbol.person_crop_circle_fill'))
+                    .fontSize(13)
+                    .fontColor([ThemeTokens.statusSuccessText(this.store.isDark)])
+                  Text(`${this.isZh() ? '已登录' : 'Signed in'} · ${this.pluginAccount()!.name}`)
                     .fontSize(ThemeTokens.FONT_CAPTION)
                     .fontWeight(600)
-                    .fontColor('#FFFFFF')
+                    .fontColor(ThemeTokens.statusSuccessText(this.store.isDark))
+                    .maxLines(1)
+                    .constraintSize({ maxWidth: 150 })
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
                 }
-                .padding({ left: 10, right: 11, top: 5, bottom: 5 })
+                .height(28)
+                .padding({ left: 9, right: 10 })
+                .borderRadius(ThemeTokens.RADIUS_PILL)
+                .backgroundColor(ThemeTokens.statusSuccessBg(this.store.isDark))
+                .border({ width: 0.6, color: ThemeTokens.statusSuccessBorder(this.store.isDark) })
+                .margin({ right: 6, top: 2, bottom: 2 })
+                .bindMenu(this.AccountActionMenu)
+              } else if (this.canSignIn()) {
+                Button({ type: ButtonType.Capsule }) {
+                  Row({ space: 4 }) {
+                    SymbolGlyph($r('sys.symbol.person'))
+                      .fontSize(12)
+                      .fontColor([$r('app.color.accent_jasmine')])
+                    Text(I18n.t('account.signIn'))
+                      .fontSize(ThemeTokens.FONT_CAPTION)
+                      .fontWeight(600)
+                      .fontColor($r('app.color.accent_jasmine'))
+                  }
+                  .padding({ left: 10, right: 11, top: 4, bottom: 4 })
+                }
+                .height(28)
+                .backgroundColor($r('app.color.accent_jasmine_soft'))
+                .border({ width: 0.8, color: ThemeTokens.accentBorderColor(this.store.isDark) })
+                .margin({ right: 6, top: 2, bottom: 2 })
+                .onClick(() => {
+                  this.store.startSignIn(this.liveInfo().id);
+                })
               }
-              .height(28)
-              .backgroundColor($r('app.color.accent_jasmine'))
-              .margin({ right: 6, top: 2, bottom: 2 })
-              .enabled(!this.updating)
-              .onClick(() => {
-                this.triggerUpdate();
-              })
+
+              // Config / Permissions disclosure pill
+              if (this.hasExpandableDetails()) {
+                Button({ type: ButtonType.Capsule }) {
+                  Row({ space: 4 }) {
+                    SymbolGlyph(this.liveInfo().settings.length > 0
+                      ? $r('sys.symbol.gearshape')
+                      : $r('sys.symbol.info_circle'))
+                      .fontSize(12)
+                      .fontColor([$r('app.color.text_secondary')])
+                    Text(this.liveInfo().settings.length > 0
+                      ? (this.isZh() ? '配置' : 'Config')
+                      : (this.isZh() ? '权限' : 'Permissions'))
+                      .fontSize(ThemeTokens.FONT_CAPTION)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.text_primary'))
+                    SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+                      .fontSize(11)
+                      .fontColor([$r('app.color.text_tertiary')])
+                  }
+                  .padding({ left: 10, right: 9, top: 5, bottom: 5 })
+                }
+                .height(28)
+                .backgroundColor($r('app.color.surface_elevated'))
+                .margin({ right: 6, top: 2, bottom: 2 })
+                .onClick(() => {
+                  const nextExpanded = !this.expanded;
+                  if (nextExpanded) {
+                    this.loadDrafts();
+                  }
+                  MotionTokens.animateSnappy(this.store.settings.reduceMotion, () => {
+                    this.expanded = nextExpanded;
+                  });
+                })
+              }
+
+              // Update pill
+              if (this.hasUpdate()) {
+                Button({ type: ButtonType.Capsule }) {
+                  Row({ space: 4 }) {
+                    if (this.updating) {
+                      LoadingProgress()
+                        .width(12)
+                        .height(12)
+                        .color('#FFFFFF')
+                    } else {
+                      SymbolGlyph($r('sys.symbol.square_and_arrow_down'))
+                        .fontSize(12)
+                        .fontColor(['#FFFFFF'])
+                    }
+                    Text(`${I18n.t('plugins.update')} ${formatVersionTag(this.liveInfo().updateVersion)}`)
+                      .fontSize(ThemeTokens.FONT_CAPTION)
+                      .fontWeight(600)
+                      .fontColor('#FFFFFF')
+                  }
+                  .padding({ left: 10, right: 11, top: 5, bottom: 5 })
+                }
+                .height(28)
+                .backgroundColor($r('app.color.accent_jasmine'))
+                .margin({ right: 6, top: 2, bottom: 2 })
+                .enabled(!this.updating)
+                .onClick(() => {
+                  this.triggerUpdate();
+                })
+              }
             }
           }
           .layoutWeight(1)
@@ -659,7 +679,7 @@ struct InstalledPluginRow {
             .height(28)
             .backgroundColor(ThemeTokens.statusDangerBg(this.store.isDark))
             .onClick(() => {
-              this.onRequestRemove(this.info);
+              this.onRequestRemove(this.liveInfo());
             })
           }
         }
@@ -671,7 +691,7 @@ struct InstalledPluginRow {
       if (this.expanded) {
         Column({ space: 12 }) {
           // Permissions summary
-          if (this.info.permissions.network.length > 0 || this.info.permissions.process.length > 0) {
+          if (this.liveInfo().permissions.network.length > 0 || this.liveInfo().permissions.process.length > 0) {
             Column({ space: 6 }) {
               Text(I18n.t('plugins.permissions'))
                 .fontSize(ThemeTokens.FONT_MICRO)
@@ -679,15 +699,15 @@ struct InstalledPluginRow {
                 .fontColor($r('app.color.text_tertiary'))
                 .width('100%')
 
-              if (this.info.permissions.network.length > 0) {
+              if (this.liveInfo().permissions.network.length > 0) {
                 Row({ space: 6 }) {
                   Text(I18n.t('plugins.networkPerm'))
                     .fontSize(ThemeTokens.FONT_MICRO)
                     .fontColor($r('app.color.text_tertiary'))
                   Blank()
                   Text(this.isZh()
-                    ? `共 ${this.info.permissions.network.length} 个域名`
-                    : `${this.info.permissions.network.length} hosts`)
+                    ? `共 ${this.liveInfo().permissions.network.length} 个域名`
+                    : `${this.liveInfo().permissions.network.length} hosts`)
                     .fontSize(ThemeTokens.FONT_NANO)
                     .fontWeight(FontWeight.Medium)
                     .fontColor($r('app.color.text_secondary'))
@@ -708,17 +728,17 @@ struct InstalledPluginRow {
                       .borderRadius(ThemeTokens.RADIUS_XS)
                       .backgroundColor($r('app.color.surface_card'))
                       .border({ width: 0.5, color: $r('app.color.divider_subtle') })
-                  }, (host: string, idx: number) => `pn_${this.info.id}_${idx}_${host}`)
+                  }, (host: string, idx: number) => `pn_${this.liveInfo().id}_${idx}_${host}`)
                 }
                 .width('100%')
 
-                if (this.info.permissions.network.length > this.collapsedHostLimit) {
+                if (this.liveInfo().permissions.network.length > this.collapsedHostLimit) {
                   Row({ space: 4 }) {
                     Text(this.showAllHosts
                       ? (this.isZh() ? '收起域名列表' : 'Show Less')
                       : (this.isZh()
-                        ? `展开全部 ${this.info.permissions.network.length} 个域名`
-                        : `Show all ${this.info.permissions.network.length} hosts`))
+                        ? `展开全部 ${this.liveInfo().permissions.network.length} 个域名`
+                        : `Show all ${this.liveInfo().permissions.network.length} hosts`))
                       .fontSize(ThemeTokens.FONT_MICRO)
                       .fontWeight(600)
                       .fontColor($r('app.color.accent_jasmine'))
@@ -739,18 +759,18 @@ struct InstalledPluginRow {
                 }
               }
 
-              if (this.info.permissions.process.length > 0) {
+              if (this.liveInfo().permissions.process.length > 0) {
                 Row({ space: 6 }) {
-                  SymbolGlyph(this.processCompatTag(this.info).isEmerald
+                  SymbolGlyph(this.processCompatTag(this.liveInfo()).isEmerald
                     ? $r('sys.symbol.checkmark_circle_fill')
                     : $r('sys.symbol.exclamationmark_triangle'))
                     .fontSize(13)
-                    .fontColor([this.processCompatTag(this.info).isEmerald
+                    .fontColor([this.processCompatTag(this.liveInfo()).isEmerald
                       ? ThemeTokens.statusSuccessText(this.store.isDark)
                       : ThemeTokens.statusWarningText(this.store.isDark)])
-                  Text(this.processDrawerNote(this.info))
+                  Text(this.processDrawerNote(this.liveInfo()))
                     .fontSize(ThemeTokens.FONT_MICRO)
-                    .fontColor(this.processCompatTag(this.info).isEmerald
+                    .fontColor(this.processCompatTag(this.liveInfo()).isEmerald
                       ? ThemeTokens.statusSuccessText(this.store.isDark)
                       : ThemeTokens.statusWarningText(this.store.isDark))
                     .layoutWeight(1)
@@ -758,12 +778,12 @@ struct InstalledPluginRow {
                 .width('100%')
                 .padding({ left: 9, right: 9, top: 7, bottom: 7 })
                 .borderRadius(ThemeTokens.RADIUS_SM)
-                .backgroundColor(this.processCompatTag(this.info).isEmerald
+                .backgroundColor(this.processCompatTag(this.liveInfo()).isEmerald
                   ? ThemeTokens.statusSuccessBg(this.store.isDark)
                   : ThemeTokens.statusWarningBg(this.store.isDark))
                 .border({
                   width: 0.6,
-                  color: this.processCompatTag(this.info).isEmerald
+                  color: this.processCompatTag(this.liveInfo()).isEmerald
                     ? ThemeTokens.statusSuccessBorder(this.store.isDark)
                     : ThemeTokens.statusWarningBorder(this.store.isDark)
                 })
@@ -772,15 +792,15 @@ struct InstalledPluginRow {
             .width('100%')
           }
 
-          if (this.info.settings.length > 0 &&
-            (this.info.permissions.network.length > 0 || this.info.permissions.process.length > 0)) {
+          if (this.liveInfo().settings.length > 0 &&
+            (this.liveInfo().permissions.network.length > 0 || this.liveInfo().permissions.process.length > 0)) {
             Divider().color($r('app.color.divider_subtle'))
           }
 
           // Typed Inline Settings
-          if (this.info.settings.length > 0) {
+          if (this.liveInfo().settings.length > 0) {
             Column({ space: 10 }) {
-              ForEach(this.info.settings, (def: PluginSettingDef, idx: number) => {
+              ForEach(this.liveInfo().settings, (def: PluginSettingDef, idx: number) => {
                 Column({ space: 5 }) {
                   if (def.type === 'boolean') {
                     Row({ space: 10 }) {
@@ -813,7 +833,10 @@ struct InstalledPluginRow {
                         .onChange((on: boolean) => {
                           const strVal = on ? 'true' : 'false';
                           this.updateDraft(def.key, strVal);
-                          this.store.setPluginSetting(this.info.id, def.key, strVal);
+                          this.store.setPluginSetting(this.liveInfo().id, def.key, strVal).catch((err: Object) => {
+                            this.loadDrafts();
+                            this.store.showToast(formatErrorMessage(err));
+                          });
                         })
                     }
                     .width('100%')
@@ -854,7 +877,10 @@ struct InstalledPluginRow {
                           if (selIdx >= 0 && selIdx < opts.length) {
                             const val = opts[selIdx].value;
                             this.updateDraft(def.key, val);
-                            this.store.setPluginSetting(this.info.id, def.key, val);
+                            this.store.setPluginSetting(this.liveInfo().id, def.key, val).catch((err: Object) => {
+                              this.loadDrafts();
+                              this.store.showToast(formatErrorMessage(err));
+                            });
                           }
                         })
                     }
@@ -972,7 +998,7 @@ struct InstalledPluginRow {
 /**
  * Native HarmonyOS NEXT Extension Hub for MyGo Music Plugins:
  * Unified Liquid-Glass header & segmented control, inset-grouped installed plugins with
- * 1-tap auth & compatibility badges, collapsible diagnostics, and App-Store-grade Community Store.
+ * 1-tap auth & compatibility badges, and App-Store-grade Community Store.
  */
 @ComponentV2
 export struct PluginsTab {
@@ -983,7 +1009,6 @@ export struct PluginsTab {
   @Local repoInput: string = '';
   @Local showRepoBar: boolean = false;
   @Local addMenuOpen: boolean = false;
-  @Local showLogs: boolean = false;
   @Local checkingUpdates: boolean = false;
   @Local installingRepo: string = '';
 
@@ -1109,41 +1134,54 @@ export struct PluginsTab {
       this.installingRepo.toLowerCase() === repo.toLowerCase();
   }
 
-  private loadCommunity(reset: boolean): void {
+  private loadCommunity(reset: boolean, forceRefresh: boolean = false): void {
     if (!reset && this.communityLoading) {
       return;
     }
-    const targetPage = reset ? 1 : this.communityPage + 1;
+    const startPage = reset ? 1 : this.communityPage + 1;
     const mySerial = ++this.communitySerial;
     this.communityLoading = true;
     if (reset) {
       this.communityError = '';
+      this.communityMore = false;
     }
 
-    this.store.searchCommunityPlugins(this.communityQuery.trim(), targetPage).then((res) => {
-      if (mySerial !== this.communitySerial) {
-        return;
-      }
-      if (reset) {
-        this.communityItems = res.items;
-      } else {
-        this.communityItems = this.communityItems.concat(res.items);
-      }
-      this.communityPage = targetPage;
-      this.communityMore = res.more;
-      this.communityLoadedOnce = true;
-      this.communityLoading = false;
-    }).catch((err: Error) => {
-      if (mySerial !== this.communitySerial) {
-        return;
-      }
-      if (reset) {
-        this.communityError = err.message;
-      } else {
-        this.store.showToast(err.message);
-      }
-      this.communityLoading = false;
-    });
+    const query = this.communityQuery.trim();
+    const fetchPage = (targetPage: number, autoPagesLeft: number): void => {
+      this.store.searchCommunityPlugins(query, targetPage, forceRefresh).then((res) => {
+        if (mySerial !== this.communitySerial) {
+          return;
+        }
+        if (reset && targetPage === startPage) {
+          this.communityItems = res.items;
+        } else {
+          this.communityItems = this.communityItems.concat(res.items);
+        }
+        this.communityPage = targetPage;
+        this.communityMore = res.more;
+        this.communityLoadedOnce = true;
+
+        // If every repo on this GitHub page was filtered out as desktop-only,
+        // automatically advance up to 2 pages so compatible plugins still surface.
+        if (res.items.length === 0 && res.more && autoPagesLeft > 0) {
+          fetchPage(targetPage + 1, autoPagesLeft - 1);
+          return;
+        }
+        this.communityLoading = false;
+      }).catch((err: Error) => {
+        if (mySerial !== this.communitySerial) {
+          return;
+        }
+        if (reset && this.communityItems.length === 0) {
+          this.communityError = err.message;
+        } else {
+          this.store.showToast(err.message);
+        }
+        this.communityLoading = false;
+      });
+    };
+
+    fetchPage(startPage, 2);
   }
 
   private isRepoInstalled(repo: string): boolean {
@@ -1154,32 +1192,6 @@ export struct PluginsTab {
       }
     }
     return false;
-  }
-
-  private isDesktopOnlyAddon(item: CommunityPlugin): boolean {
-    const haystack = `${item.repo} ${item.name} ${item.shortName} ${item.description}`.toLowerCase();
-    const desktopKeywords: string[] = [
-      'taskbar-lyrics',
-      'discord-presence',
-      'discord-mygo',
-      'status-bar',
-      'wasapi',
-      'identify-songs'
-    ];
-    for (let i = 0; i < desktopKeywords.length; i++) {
-      if (haystack.indexOf(desktopKeywords[i]) >= 0) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private formatLogTime(epochMs: number): string {
-    const d = new Date(epochMs);
-    const hh = d.getHours() < 10 ? `0${d.getHours()}` : `${d.getHours()}`;
-    const mm = d.getMinutes() < 10 ? `0${d.getMinutes()}` : `${d.getMinutes()}`;
-    const ss = d.getSeconds() < 10 ? `0${d.getSeconds()}` : `${d.getSeconds()}`;
-    return `${hh}:${mm}:${ss}`;
   }
 
   @Builder
@@ -1341,7 +1353,7 @@ export struct PluginsTab {
               if (this.segment === 'installed') {
                 this.triggerCheckUpdates();
               } else {
-                this.loadCommunity(true);
+                this.loadCommunity(true, true);
               }
             })
           }
@@ -1518,89 +1530,6 @@ export struct PluginsTab {
               color: ThemeTokens.glassShadowColor(this.store.isDark),
               offsetX: 0,
               offsetY: 5
-            })
-
-            // Compact Collapsible Diagnostic Logs Inset Row
-            Column({ space: 8 }) {
-              Row({ space: 10 }) {
-                Stack({ alignContent: Alignment.Center }) {
-                  SymbolGlyph($r('sys.symbol.info_circle'))
-                    .fontSize(15)
-                    .fontColor([$r('app.color.text_primary')])
-                    .opacity(0.84)
-                }
-                .width(32)
-                .height(32)
-                .borderRadius(ThemeTokens.RADIUS_SM)
-                .backgroundColor(ThemeTokens.surfaceControlBg(this.store.isDark))
-                .border({ width: 0.6, color: ThemeTokens.rimBorderColor(this.store.isDark) })
-
-                Text(this.isZh()
-                  ? `诊断日志 (${this.store.pluginLogs.length})`
-                  : `Diagnostic Logs (${this.store.pluginLogs.length})`)
-                  .fontSize(ThemeTokens.FONT_BODY)
-                  .fontWeight(600)
-                  .fontColor($r('app.color.text_primary'))
-                  .layoutWeight(1)
-                SymbolGlyph(this.showLogs ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
-                  .fontSize(13)
-                  .fontColor([$r('app.color.text_tertiary')])
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
-              .onClick(() => {
-                MotionTokens.animateSnappy(this.store.settings.reduceMotion, () => {
-                  this.showLogs = !this.showLogs;
-                });
-              })
-
-              if (this.showLogs) {
-                if (this.store.pluginLogs.length === 0) {
-                  Text(this.isZh() ? '暂无诊断日志' : 'No diagnostic logs yet.')
-                    .fontSize(ThemeTokens.FONT_CAPTION)
-                    .fontColor($r('app.color.text_tertiary'))
-                    .width('100%')
-                    .padding({ top: 4 })
-                } else {
-                  Column({ space: 4 }) {
-                    ForEach(this.store.pluginLogs.slice(-30), (entry: PluginLogEntry, idx: number) => {
-                      Row({ space: 6 }) {
-                        Text(this.formatLogTime(entry.time))
-                          .fontSize(ThemeTokens.FONT_NANO)
-                          .fontColor($r('app.color.text_tertiary'))
-                        Text(`[${entry.pluginId}]`)
-                          .fontSize(ThemeTokens.FONT_NANO)
-                          .fontWeight(600)
-                          .fontColor(entry.level === 'error'
-                            ? $r('app.color.accent_rose')
-                            : $r('app.color.accent_jasmine'))
-                        Text(entry.message)
-                          .fontSize(ThemeTokens.FONT_MICRO)
-                          .fontColor($r('app.color.text_secondary'))
-                          .layoutWeight(1)
-                          .maxLines(3)
-                      }
-                      .width('100%')
-                      .alignItems(VerticalAlign.Top)
-                    }, (entry: PluginLogEntry, idx: number) => `log_${idx}_${entry.time}`)
-                  }
-                  .width('100%')
-                  .padding(10)
-                  .borderRadius(ThemeTokens.RADIUS_SM)
-                  .backgroundColor($r('app.color.surface_page'))
-                }
-              }
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-            .borderRadius(ThemeTokens.RADIUS_LG)
-            .backgroundColor($r('app.color.surface_card'))
-            .border({ width: 0.8, color: ThemeTokens.rimBorderColor(this.store.isDark) })
-            .shadow({
-              radius: 12,
-              color: ThemeTokens.glassShadowColor(this.store.isDark),
-              offsetX: 0,
-              offsetY: 3
             })
           } else {
             // 4. Community Store Tab — Liquid Glass Search Capsule + App Store Inset Rows
@@ -1791,17 +1720,6 @@ export struct PluginsTab {
                           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                           .borderRadius(ThemeTokens.RADIUS_PILL)
                           .backgroundColor(ThemeTokens.statusWarningBg(this.store.isDark))
-
-                          if (this.isDesktopOnlyAddon(item)) {
-                            Text(this.isZh() ? '仅桌面端' : 'Desktop Only')
-                              .fontSize(ThemeTokens.FONT_NANO)
-                              .fontWeight(600)
-                              .fontColor($r('app.color.text_tertiary'))
-                              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                              .borderRadius(ThemeTokens.RADIUS_PILL)
-                              .backgroundColor($r('app.color.surface_elevated'))
-                              .border({ width: 0.5, color: $r('app.color.divider_subtle') })
-                          }
                         }
                         .width('100%')
                         .alignItems(VerticalAlign.Center)
@@ -1893,42 +1811,43 @@ export struct PluginsTab {
                 offsetX: 0,
                 offsetY: 5
               })
+            }
 
-              if (this.communityMore) {
-                Row({ space: 8 }) {
-                  if (this.communityLoading) {
-                    LoadingProgress()
-                      .width(24)
-                      .height(24)
-                      .color($r('app.color.accent_jasmine'))
-                    Text(I18n.t('common.loading'))
-                      .fontSize(ThemeTokens.FONT_CAPTION)
-                      .fontColor($r('app.color.text_secondary'))
-                  } else {
-                    Button({ type: ButtonType.Capsule }) {
-                      Text(I18n.t('search.loadMore'))
-                        .fontSize(ThemeTokens.FONT_BODY)
-                        .fontWeight(600)
-                        .fontColor($r('app.color.text_primary'))
-                        .padding({ left: 22, right: 22, top: 9, bottom: 9 })
-                    }
-                    .backgroundColor(Color.Transparent)
-                    .backgroundEffect(ThemeTokens.glassPill(this.store.isDark))
-                    .border({ width: 0.9, color: ThemeTokens.glassBorderColor(this.store.isDark) })
-                    .shadow({
-                      radius: 12,
-                      color: ThemeTokens.glassShadowColor(this.store.isDark),
-                      offsetX: 0,
-                      offsetY: 4
-                    })
-                    .onClick(() => this.loadCommunity(false))
+            if (this.communityMore && this.communityError.length === 0 &&
+              (this.communityItems.length > 0 || !this.communityLoading)) {
+              Row({ space: 8 }) {
+                if (this.communityLoading) {
+                  LoadingProgress()
+                    .width(24)
+                    .height(24)
+                    .color($r('app.color.accent_jasmine'))
+                  Text(I18n.t('common.loading'))
+                    .fontSize(ThemeTokens.FONT_CAPTION)
+                    .fontColor($r('app.color.text_secondary'))
+                } else {
+                  Button({ type: ButtonType.Capsule }) {
+                    Text(I18n.t('search.loadMore'))
+                      .fontSize(ThemeTokens.FONT_BODY)
+                      .fontWeight(600)
+                      .fontColor($r('app.color.text_primary'))
+                      .padding({ left: 22, right: 22, top: 9, bottom: 9 })
                   }
+                  .backgroundColor(Color.Transparent)
+                  .backgroundEffect(ThemeTokens.glassPill(this.store.isDark))
+                  .border({ width: 0.9, color: ThemeTokens.glassBorderColor(this.store.isDark) })
+                  .shadow({
+                    radius: 12,
+                    color: ThemeTokens.glassShadowColor(this.store.isDark),
+                    offsetX: 0,
+                    offsetY: 4
+                  })
+                  .onClick(() => this.loadCommunity(false))
                 }
-                .width('100%')
-                .justifyContent(FlexAlign.Center)
-                .alignItems(VerticalAlign.Center)
-                .padding({ top: 8, bottom: 8 })
               }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .padding({ top: 8, bottom: 8 })
             }
           }
         }

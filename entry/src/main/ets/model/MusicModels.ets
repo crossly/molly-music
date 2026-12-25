@@ -558,8 +558,6 @@ export interface AppSettings {
   searchHistory: string[];
   pluginsCheckedAt: number;
   pluginUpdates: Record<string, string>;
-  remoteBridgeUrl: string;
-  remoteBridgeToken: string;
 }
 
 export interface PlaybackSession {
@@ -705,9 +703,7 @@ export function createDefaultSettings(): AppSettings {
     cacheMB: 2048,
     searchHistory: [],
     pluginsCheckedAt: 0,
-    pluginUpdates: {},
-    remoteBridgeUrl: '',
-    remoteBridgeToken: ''
+    pluginUpdates: {}
   };
 }
 

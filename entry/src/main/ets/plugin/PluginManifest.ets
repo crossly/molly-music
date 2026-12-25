@@ -427,6 +427,93 @@ function translateText(text: string, dict: Record<string, string> | undefined): 
   return typeof translated === 'string' && translated.length > 0 ? translated : text;
 }
 
+export interface ProcessCompatReport {
+  supported: boolean;
+  hasFfmpeg: boolean;
+  hasYtdlp: boolean;
+  hasCover: boolean;
+  unsupportedBins: string[];
+}
+
+export function analyzeProcessCompatibility(patterns: string[]): ProcessCompatReport {
+  let hasFfmpeg = false;
+  let hasYtdlp = false;
+  let hasCover = false;
+  const unsupportedBins: string[] = [];
+  const seen = new Set<string>();
+  const runtimeHints: string[] = [];
+
+  for (let i = 0; i < patterns.length; i++) {
+    const raw = patterns[i].trim().replace(/[\\/]+$/, '');
+    if (raw.length === 0) {
+      continue;
+    }
+    let base = raw;
+    const slash = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'));
+    if (slash >= 0 && slash + 1 < base.length) {
+      base = base.substring(slash + 1);
+    }
+    const lower = base.toLowerCase();
+    const norm = lower.endsWith('.exe') ? lower.substring(0, lower.length - 4) : lower;
+    if (norm.indexOf('ffmpeg') >= 0) {
+      hasFfmpeg = true;
+      continue;
+    }
+    if (norm.indexOf('yt-dlp') >= 0) {
+      hasYtdlp = true;
+      continue;
+    }
+    if (norm.startsWith('cover-') || norm === 'cover') {
+      hasCover = true;
+      continue;
+    }
+    if (norm === 'node' || norm === 'deno' || norm === 'bun') {
+      runtimeHints.push(base);
+      continue;
+    }
+    if (base.length > 0 && !seen.has(base)) {
+      seen.add(base);
+      unsupportedBins.push(base);
+    }
+  }
+
+  // Only tolerate node/deno/bun when paired with yt-dlp (e.g. yt-dlp JS runtime probing).
+  if (!hasYtdlp && runtimeHints.length > 0) {
+    for (let i = 0; i < runtimeHints.length; i++) {
+      const hint = runtimeHints[i];
+      if (!seen.has(hint)) {
+        seen.add(hint);
+        unsupportedBins.push(hint);
+      }
+    }
+  }
+
+  return {
+    supported: unsupportedBins.length === 0,
+    hasFfmpeg,
+    hasYtdlp,
+    hasCover,
+    unsupportedBins
+  };
+}
+
+export function parseRawProcessPermissions(jsonText: string): string[] | null {
+  try {
+    const raw = JSON.parse(jsonText) as RawManifest;
+    if (!raw || typeof raw !== 'object') {
+      return null;
+    }
+    const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+    const main = typeof raw.main === 'string' ? raw.main.trim() : '';
+    if (!ID_PATTERN.test(id) || !isSafeRelativePath(main)) {
+      return null;
+    }
+    return normalizePermissionList(raw.permissions?.process);
+  } catch (_) {
+    return null;
+  }
+}
+
 export function translateManifest(
   manifest: PluginManifest,
   dict: Record<string, string> | undefined
@@ -493,4 +580,15 @@ export function translateManifest(
     settings: translatedSettings,
     navigation: translatedNav
   };
+}
+
+export function formatVersionTag(ver: string): string {
+  const trimmed = ver.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  if (trimmed.startsWith('v') || trimmed.startsWith('V')) {
+    return `v${trimmed.substring(1)}`;
+  }
+  return `v${trimmed}`;
 }

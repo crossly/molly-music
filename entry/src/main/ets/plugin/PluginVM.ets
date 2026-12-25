@@ -22,7 +22,6 @@ import { extractHostname, networkAllowsHost } from './RequestHeadersEngine';
 import { RedirectCancelHandle, waitForLocalRedirect } from './RedirectServer';
 import { VirtualStreamBridge } from './VirtualStreamBridge';
 import { VirtualExecResult, YouTubeExtractor } from './YouTubeExtractor';
-import { RemoteBridgeConfig, RemoteHelperBridge } from './RemoteHelperBridge';
 import { PluginWorkerClient, PluginWorkerListener } from './PluginWorkerClient';
 import { WorkerToMainMsg } from './PluginWorkerProtocol';
 import {
@@ -80,7 +79,6 @@ export class PluginVM implements PluginWorkerListener {
   private started: boolean = false;
   private lastUsedAt: number = 0;
   private languageOverride: string = '';
-  private remoteBridge: RemoteBridgeConfig = { url: '', token: '' };
 
   constructor(
     manifest: PluginManifest,
@@ -109,21 +107,6 @@ export class PluginVM implements PluginWorkerListener {
         gen: this.generation,
         language: this.getLanguage(),
         localeDictJson: dict !== undefined ? JSON.stringify(dict) : ''
-      });
-    }
-  }
-
-  setRemoteBridge(url: string, token: string): void {
-    this.remoteBridge = {
-      url: RemoteHelperBridge.normalizeBaseUrl(url),
-      token: token.trim()
-    };
-    if (this.started && this.vmId.length > 0) {
-      PluginWorkerClient.send({
-        type: 'set_remote_bridge',
-        vmId: this.vmId,
-        gen: this.generation,
-        hasRemoteBridge: this.remoteBridge.url.length > 0
       });
     }
   }
@@ -248,7 +231,6 @@ export class PluginVM implements PluginWorkerListener {
       dataDir: this.dataDir,
       networkPermissions: this.manifest.permissions.network.slice(),
       processPermissions: this.manifest.permissions.process.slice(),
-      hasRemoteBridge: this.remoteBridge.url.length > 0,
       language: this.getLanguage(),
       localeDictJson: dict !== undefined ? JSON.stringify(dict) : '',
       settingsJson: JSON.stringify(settingsObj),
@@ -380,7 +362,6 @@ export class PluginVM implements PluginWorkerListener {
           const errMsg = msg.error ?? `Failed to load plugin "${this.manifest.id}"`;
           hilog.error(LOG_DOMAIN, LOG_TAG, 'Worker create failed for %{public}s: %{public}s',
             this.manifest.id, errMsg);
-          this.callbacks.onLog(this.manifest.id, 'error', errMsg);
           this.resetInternal(errMsg, false);
         } else if (this.pendingCreate !== null) {
           const createdEntry = this.pendingCreate;
@@ -430,7 +411,6 @@ export class PluginVM implements PluginWorkerListener {
         } else {
           hilog.info(LOG_DOMAIN, LOG_TAG, '[%{public}s][%{public}s] %{public}s', this.manifest.id, level, message);
         }
-        this.callbacks.onLog(this.manifest.id, level, message);
         break;
       }
 
@@ -750,54 +730,9 @@ export class PluginVM implements PluginWorkerListener {
         }
 
         if (baseCmd === 'yt-dlp') {
-          if (this.remoteBridge.url.length > 0) {
-            try {
-              const remoteRes: VirtualExecResult = await RemoteHelperBridge.execRemote(
-                this.remoteBridge,
-                this.manifest.id,
-                command,
-                args,
-                stdin
-              );
-              if (remoteRes.ok && remoteRes.exitCode === 0) {
-                finish(remoteRes.exitCode, remoteRes.stdout, remoteRes.stderr);
-                return;
-              }
-              hilog.warn(
-                LOG_DOMAIN,
-                LOG_TAG,
-                '[%{public}s] Remote yt-dlp failed (exit=%{public}d), falling back to native InnerTube: %{public}s',
-                this.manifest.id,
-                remoteRes.exitCode,
-                remoteRes.error || remoteRes.stderr
-              );
-            } catch (remoteErr) {
-              hilog.warn(
-                LOG_DOMAIN,
-                LOG_TAG,
-                '[%{public}s] Remote yt-dlp error, falling back to native InnerTube: %{public}s',
-                this.manifest.id,
-                String(remoteErr)
-              );
-            }
-          }
-
           const localRes: VirtualExecResult = await YouTubeExtractor.runVirtualYtdlp(args, stdin);
           const localStderr = localRes.stderr.length > 0 ? localRes.stderr : localRes.error;
           finish(localRes.exitCode, localRes.stdout, localStderr);
-          return;
-        }
-
-        if (this.remoteBridge.url.length > 0) {
-          const remoteRes: VirtualExecResult = await RemoteHelperBridge.execRemote(
-            this.remoteBridge,
-            this.manifest.id,
-            command,
-            args,
-            stdin
-          );
-          const remoteStderr = remoteRes.stderr.length > 0 ? remoteRes.stderr : remoteRes.error;
-          finish(remoteRes.exitCode, remoteRes.stdout, remoteStderr);
           return;
         }
 

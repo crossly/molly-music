@@ -9,7 +9,6 @@ export type MainToWorkerMsgType =
   | 'call'
   | 'set_language'
   | 'set_setting'
-  | 'set_remote_bridge'
   | 'destroy'
   | 'host_async_reply'
   | 'ping';
@@ -24,7 +23,6 @@ export interface MainToWorkerMsg {
   dataDir?: string;
   networkPermissions?: string[];
   processPermissions?: string[];
-  hasRemoteBridge?: boolean;
   language?: string;
   localeDictJson?: string;
   settingsJson?: string;

@@ -191,7 +191,7 @@
 - **独立隔离原生 JSVM 运行时**：基于系统内置 V8 引擎（`OH_JSVM` / C++ N-API）为每个插件提供独立沙箱虚拟机，无需 WebView 即可高速执行单文件 `.js` / `.ts` ESM 插件，完整支持 `top-level await` 与全部标准 MyGo 插件导出方法。
 - **开箱即用的社区插件商店**：内置 GitHub `topic:mygo-music-plugin` 社区检索，支持输入 `owner/repo` 一键安装与增量更新、导入本地 `.zip` 插件包，以及 `mygo-music://` / `molly-music://` 深链直装；预置官方演示插件方便零配置上手。
 - **严谨的权限与登录隔离**：安装前清晰展示网络域名与权限声明；内置原生二维码扫码登录、独立隐私模式网页登录（自动清理 Cookie 防串号）与本地 OAuth 回调服务；严格校验 `permissions.network`、逐跳防重定向 SSRF 与 ZIP 路径/软链安全。
-- **桌面依赖无缝兼容**：常见插件的 `ffmpeg` 音频解码与 `yt-dlp` 音频解析均已内置直通支持，零额外配置即可播放；对少数需要特定桌面工具的插件，亦可选配 [远端辅助服务](tools/molly-helper-bridge/README.md) 连接电脑或 NAS 运行。
+- **移动端精准兼容过滤**：纯网络插件开箱即用，常见 `ffmpeg` 音频解码与 `yt-dlp` 音频解析均已内置直通支持；社区商店与本地导入会自动识别并过滤依赖桌面本地程序（如外部 CLI 辅助进程）的插件，免去复杂配置。
 
 ### 💿 令人沉醉的播放与视觉仪式感
 - **三种播放视觉风格**：自由切换 **经典封面**、**贴盘黑胶唱盘**（120Hz `displaySync` 恒速旋转 + 金属唱臂联动）与 **烟熏玻璃磁带机**（双磁轴同步转动 + 实时磁带进度），轻点封面即可丝滑切换至歌词视图。
@@ -235,6 +235,7 @@ hdc install -r entry/build/default/outputs/default/entry-default-signed.hap
 
 ### 品牌与商店物料
 - 主图标（1024×1024 PNG）：[`assets/molly_music_icon.png`](assets/molly_music_icon.png)
+- 商店头图（50:29，1500×870 PNG）：[`assets/store_header_50x29_1500x870.png`](assets/store_header_50x29_1500x870.png)
 - 商店横图 Banner（1280×720 浅色主版）：[`assets/store_banner_1280x720.png`](assets/store_banner_1280x720.png)
 - 商店横图 Banner（1280×720 暗夜版）：[`assets/store_banner_dark_1280x720.png`](assets/store_banner_dark_1280x720.png)
 - 图标视觉与分层规范：[`docs/ICON_DESIGN_SPEC.md`](docs/ICON_DESIGN_SPEC.md)
@@ -246,6 +247,7 @@ molly-music-hmos/
 ├── assets/
 │   ├── molly_music_icon.png        # 1024×1024 茉莉音符主图标
 │   ├── icon.svg                    # 矢量图标源文件
+│   ├── store_header_50x29_1500x870.png # 1500×870 应用商店 50:29 头图
 │   ├── store_banner_1280x720.png   # 1280×720 应用商店横图 Banner（浅色主版）
 │   ├── store_banner_dark_1280x720.png # 1280×720 应用商店横图 Banner（暗夜版）
 │   └── screenshots/
@@ -255,8 +257,6 @@ molly-music-hmos/
 │       └── tablet/                 # 平板大屏 5 张
 ├── docs/
 │   └── ICON_DESIGN_SPEC.md         # 图标视觉与无损 WebP 分层导出规范
-├── tools/
-│   └── molly-helper-bridge/        # 可选：零依赖 Node.js 远端辅助服务
 └── entry/src/main/
     ├── cpp/                        # 原生 C++ JSVM (V8) 插件引擎与 N-API 桥接
     ├── resources/                  # 深浅色主题色板、透明启动窗与内置 demo-plugin
