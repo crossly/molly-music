@@ -263,10 +263,18 @@ napi_value NapiDestroyVM(napi_env env, napi_callback_info info) {
     return MakeNapiBool(env, ok);
 }
 
+napi_value NapiGetLastError(napi_env env, napi_callback_info info) {
+    (void)info;
+    return MakeNapiString(env, JsvmPluginEngine::Instance().GetLastError());
+}
+
 } // namespace
 
 EXTERN_C_START
 static napi_value Init(napi_env env, napi_value exports) {
+    if (env == nullptr || exports == nullptr) {
+        return exports;
+    }
     napi_property_descriptor desc[] = {
         {"createVM", nullptr, NapiCreateVM, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"registerHostBridge", nullptr, NapiRegisterHostBridge, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -275,10 +283,23 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"resolveAsyncBinary", nullptr, NapiResolveAsyncBinary, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"drainMicrotasks", nullptr, NapiDrainMicrotasks, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"destroyVM", nullptr, NapiDestroyVM, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"getLastError", nullptr, NapiGetLastError, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;
 }
 EXTERN_C_END
 
-NAPI_MODULE(molly_jsvm, Init)
+static napi_module g_mollyJsvmModule = {
+    1,
+    0,
+    nullptr,
+    Init,
+    "molly_jsvm",
+    nullptr,
+    {0},
+};
+
+extern "C" __attribute__((constructor)) void RegisterMollyJsvmModule(void) {
+    napi_module_register(&g_mollyJsvmModule);
+}

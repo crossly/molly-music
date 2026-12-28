@@ -1,4 +1,5 @@
 #include "jsvm_plugin_engine.h"
+#include "jsvm_dynamic_loader.h"
 
 #include <cstdio>
 #include <cstring>
@@ -11,6 +12,40 @@
 #undef LOG_TAG
 #define LOG_DOMAIN 0x3201
 #define LOG_TAG "MollyJSVM"
+
+#define OH_JSVM_CallFunction (::molly::jsvm::GetJsvmApi().CallFunction)
+#define OH_JSVM_CloseEnvScope (::molly::jsvm::GetJsvmApi().CloseEnvScope)
+#define OH_JSVM_CloseHandleScope (::molly::jsvm::GetJsvmApi().CloseHandleScope)
+#define OH_JSVM_CloseVMScope (::molly::jsvm::GetJsvmApi().CloseVMScope)
+#define OH_JSVM_CoerceToString (::molly::jsvm::GetJsvmApi().CoerceToString)
+#define OH_JSVM_CompileScriptWithOrigin (::molly::jsvm::GetJsvmApi().CompileScriptWithOrigin)
+#define OH_JSVM_CreateArraybuffer (::molly::jsvm::GetJsvmApi().CreateArraybuffer)
+#define OH_JSVM_CreateDouble (::molly::jsvm::GetJsvmApi().CreateDouble)
+#define OH_JSVM_CreateEnv (::molly::jsvm::GetJsvmApi().CreateEnv)
+#define OH_JSVM_CreateFunction (::molly::jsvm::GetJsvmApi().CreateFunction)
+#define OH_JSVM_CreateStringUtf8 (::molly::jsvm::GetJsvmApi().CreateStringUtf8)
+#define OH_JSVM_CreateVM (::molly::jsvm::GetJsvmApi().CreateVM)
+#define OH_JSVM_DestroyEnv (::molly::jsvm::GetJsvmApi().DestroyEnv)
+#define OH_JSVM_DestroyVM (::molly::jsvm::GetJsvmApi().DestroyVM)
+#define OH_JSVM_GetAndClearLastException (::molly::jsvm::GetJsvmApi().GetAndClearLastException)
+#define OH_JSVM_GetBoolean (::molly::jsvm::GetJsvmApi().GetBoolean)
+#define OH_JSVM_GetCbInfo (::molly::jsvm::GetJsvmApi().GetCbInfo)
+#define OH_JSVM_GetGlobal (::molly::jsvm::GetJsvmApi().GetGlobal)
+#define OH_JSVM_GetLastErrorInfo (::molly::jsvm::GetJsvmApi().GetLastErrorInfo)
+#define OH_JSVM_GetNamedProperty (::molly::jsvm::GetJsvmApi().GetNamedProperty)
+#define OH_JSVM_GetValueStringUtf8 (::molly::jsvm::GetJsvmApi().GetValueStringUtf8)
+#define OH_JSVM_Init (::molly::jsvm::GetJsvmApi().Init)
+#define OH_JSVM_IsExceptionPending (::molly::jsvm::GetJsvmApi().IsExceptionPending)
+#define OH_JSVM_JsonStringify (::molly::jsvm::GetJsvmApi().JsonStringify)
+#define OH_JSVM_OpenEnvScope (::molly::jsvm::GetJsvmApi().OpenEnvScope)
+#define OH_JSVM_OpenHandleScope (::molly::jsvm::GetJsvmApi().OpenHandleScope)
+#define OH_JSVM_OpenVMScope (::molly::jsvm::GetJsvmApi().OpenVMScope)
+#define OH_JSVM_PerformMicrotaskCheckpoint (::molly::jsvm::GetJsvmApi().PerformMicrotaskCheckpoint)
+#define OH_JSVM_PumpMessageLoop (::molly::jsvm::GetJsvmApi().PumpMessageLoop)
+#define OH_JSVM_RunScript (::molly::jsvm::GetJsvmApi().RunScript)
+#define OH_JSVM_SetNamedProperty (::molly::jsvm::GetJsvmApi().SetNamedProperty)
+#define OH_JSVM_ThrowError (::molly::jsvm::GetJsvmApi().ThrowError)
+#define OH_JSVM_Typeof (::molly::jsvm::GetJsvmApi().Typeof)
 
 namespace molly::jsvm {
 
@@ -176,8 +211,28 @@ void JsvmPluginEngine::HandleHostEnvCleanup(napi_env hostEnv) {
     }
 }
 
+std::string JsvmPluginEngine::GetLastError() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!lastError_.empty()) {
+        return lastError_;
+    }
+    const JsvmApiTable& api = GetJsvmApi();
+    return api.loadError;
+}
+
 bool JsvmPluginEngine::EnsureInitialized() {
     std::call_once(initOnceFlag_, [this]() {
+        const JsvmApiTable& api = GetJsvmApi();
+        if (!api.loaded) {
+            initialized_ = false;
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            lastError_ = api.loadError;
+            OH_LOG_ERROR(LOG_APP, "Failed to dynamically load libjsvm.so: %{public}s",
+                         api.loadError.c_str());
+            return;
+        }
+
+        OH_LOG_INFO(LOG_APP, "Loaded libjsvm.so dynamically from %{public}s", api.loadedFrom.c_str());
         const JSVM_Status status = OH_JSVM_Init(nullptr);
         if (status == JSVM_OK) {
             initialized_ = true;
@@ -188,6 +243,8 @@ bool JsvmPluginEngine::EnsureInitialized() {
             OH_LOG_WARN(LOG_APP, "OH_JSVM_Init returned JSVM_GENERIC_FAILURE (likely already initialized)");
         } else {
             initialized_ = false;
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            lastError_ = "OH_JSVM_Init failed with status=" + std::to_string(static_cast<int>(status));
             OH_LOG_ERROR(LOG_APP, "OH_JSVM_Init failed with status=%{public}d", static_cast<int>(status));
         }
     });
@@ -256,6 +313,8 @@ void JsvmPluginEngine::FinalizeIfPendingDestroyLocked(const std::string& vmId) {
 
 bool JsvmPluginEngine::CreateVM(const std::string& vmId, int32_t memoryLimitMB) {
     if (vmId.empty()) {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        lastError_ = "CreateVM called with empty vmId";
         OH_LOG_ERROR(LOG_APP, "CreateVM called with empty vmId");
         return false;
     }
@@ -264,16 +323,20 @@ bool JsvmPluginEngine::CreateVM(const std::string& vmId, int32_t memoryLimitMB) 
     }
 
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    lastError_.clear();
     auto existingIt = vms_.find(vmId);
     if (existingIt != vms_.end()) {
         if (!CheckOwnerThread(existingIt->second.get(), "CreateVM")) {
+            lastError_ = "CreateVM called from non-owner thread for vm=" + vmId;
             return false;
         }
         if (existingIt->second->activeDepth > 0) {
+            lastError_ = "Cannot recreate active VM vmId=" + vmId;
             OH_LOG_ERROR(LOG_APP, "Cannot recreate active VM vmId=%{public}s", vmId.c_str());
             return false;
         }
         if (!DestroyVM(vmId)) {
+            lastError_ = "Failed to destroy existing VM before recreation vmId=" + vmId;
             return false;
         }
     }
@@ -291,6 +354,7 @@ bool JsvmPluginEngine::CreateVM(const std::string& vmId, int32_t memoryLimitMB) 
 
     JSVM_Status status = OH_JSVM_CreateVM(&options, &instance->vm);
     if (status != JSVM_OK || instance->vm == nullptr) {
+        lastError_ = "OH_JSVM_CreateVM failed status=" + std::to_string(static_cast<int>(status));
         OH_LOG_ERROR(LOG_APP, "OH_JSVM_CreateVM failed for vm=%{public}s status=%{public}d",
                      vmId.c_str(), static_cast<int>(status));
         return false;
@@ -300,6 +364,7 @@ bool JsvmPluginEngine::CreateVM(const std::string& vmId, int32_t memoryLimitMB) 
         JSVM_VMScope vmScope = nullptr;
         status = OH_JSVM_OpenVMScope(instance->vm, &vmScope);
         if (status != JSVM_OK) {
+            lastError_ = "OH_JSVM_OpenVMScope failed status=" + std::to_string(static_cast<int>(status));
             OH_LOG_ERROR(LOG_APP, "OH_JSVM_OpenVMScope failed during CreateVM status=%{public}d",
                          static_cast<int>(status));
             DestroyInstanceResources(instance.get());
@@ -309,6 +374,7 @@ bool JsvmPluginEngine::CreateVM(const std::string& vmId, int32_t memoryLimitMB) 
         status = OH_JSVM_CreateEnv(instance->vm, 0, nullptr, &instance->env);
         OH_JSVM_CloseVMScope(instance->vm, vmScope);
         if (status != JSVM_OK || instance->env == nullptr) {
+            lastError_ = "OH_JSVM_CreateEnv failed status=" + std::to_string(static_cast<int>(status));
             OH_LOG_ERROR(LOG_APP, "OH_JSVM_CreateEnv failed for vm=%{public}s status=%{public}d",
                          vmId.c_str(), static_cast<int>(status));
             DestroyInstanceResources(instance.get());
@@ -323,11 +389,13 @@ bool JsvmPluginEngine::CreateVM(const std::string& vmId, int32_t memoryLimitMB) 
     {
         ScopedJsvmContext ctx(instance->vm, instance->env);
         if (!ctx.IsValid()) {
+            lastError_ = "Failed to open JSVM context during CreateVM";
             OH_LOG_ERROR(LOG_APP, "Failed to open JSVM context during CreateVM for vm=%{public}s", vmId.c_str());
         } else {
             JSVM_Value globalObj = nullptr;
             status = OH_JSVM_GetGlobal(instance->env, &globalObj);
             if (status != JSVM_OK || globalObj == nullptr) {
+                lastError_ = "OH_JSVM_GetGlobal failed status=" + std::to_string(static_cast<int>(status));
                 OH_LOG_ERROR(LOG_APP, "OH_JSVM_GetGlobal failed for vm=%{public}s status=%{public}d",
                              vmId.c_str(), static_cast<int>(status));
             } else {
@@ -339,11 +407,13 @@ bool JsvmPluginEngine::CreateVM(const std::string& vmId, int32_t memoryLimitMB) 
                     &instance->hostSyncCallback,
                     &hostSyncFn);
                 if (status != JSVM_OK || hostSyncFn == nullptr) {
+                    lastError_ = "OH_JSVM_CreateFunction failed status=" + std::to_string(static_cast<int>(status));
                     OH_LOG_ERROR(LOG_APP, "OH_JSVM_CreateFunction failed for vm=%{public}s status=%{public}d",
                                  vmId.c_str(), static_cast<int>(status));
                 } else {
                     status = OH_JSVM_SetNamedProperty(instance->env, globalObj, "__molly_host_sync", hostSyncFn);
                     if (status != JSVM_OK) {
+                        lastError_ = "OH_JSVM_SetNamedProperty(__molly_host_sync) failed status=" + std::to_string(static_cast<int>(status));
                         OH_LOG_ERROR(LOG_APP, "OH_JSVM_SetNamedProperty(__molly_host_sync) failed for vm=%{public}s status=%{public}d",
                                      vmId.c_str(), static_cast<int>(status));
                     } else {

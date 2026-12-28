@@ -51,6 +51,7 @@ public:
     );
     bool DrainMicrotasks(const std::string& vmId);
     bool DestroyVM(const std::string& vmId);
+    std::string GetLastError();
 
     static std::string EscapeJsonString(const std::string& input);
     static std::string MakeOkJson(const std::string& value);
@@ -78,6 +79,7 @@ private:
 
     std::once_flag initOnceFlag_;
     bool initialized_ = false;
+    std::string lastError_;
     std::recursive_mutex mutex_;
     std::unordered_map<std::string, std::unique_ptr<PluginVMInstance>> vms_;
     std::unordered_set<napi_env> hookedHostEnvs_;

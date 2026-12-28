@@ -15,7 +15,7 @@ export struct SettingsPage {
   @Param isWide: boolean = false;
   @Param bottomInset: number = 140;
 
-  @Local appVersionText: string = 'v0.1.4';
+  @Local appVersionText: string = 'v0.1.5';
 
   private resolveAppVersionLabel(): string {
     try {
@@ -26,7 +26,7 @@ export struct SettingsPage {
     } catch (_e) {
       // Fallback to default version label
     }
-    return 'v0.1.4';
+    return 'v0.1.5';
   }
 
   private store: AppStore = AppStore.instance();

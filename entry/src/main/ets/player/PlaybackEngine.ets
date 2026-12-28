@@ -135,6 +135,7 @@ export class PlaybackEngine {
   private reloadSeq: number = 0;
   private playStateSeq: number = 0;
   private isPausingFade: boolean = false;
+  private interruptedForResume: boolean = false;
   private activePlayerLoadSeq: number = -1;
   private currentStreamUrl: string = '';
   private ytRecoveryAttemptedSeq: number = -1;
@@ -164,25 +165,30 @@ export class PlaybackEngine {
   async init(context: common.UIAbilityContext): Promise<void> {
     await this.avSession.init(context, {
       onPlay: () => {
-        if (!this.isPlaying) {
-          this.togglePlayPause().catch(() => {
-            // Errors handled inside togglePlayPause
+        this.interruptedForResume = false;
+        if (!this.isPlaying || (this.avPlayer !== null && this.avPlayerState !== 'playing' && this.activeRemoteSourceId.length === 0)) {
+          this.resumeFromExternalControl().catch(() => {
+            // Errors handled inside resumeFromExternalControl
           });
         }
       },
       onPause: () => {
-        if (this.isPlaying) {
-          this.togglePlayPause().catch(() => {
-            // Errors handled inside togglePlayPause
-          });
+        this.interruptedForResume = false;
+        if (this.isPlaying || this.isBuffering || this.pendingAutoPlay || this.isPausingFade ||
+            (this.avPlayer !== null && this.avPlayerState === 'playing')) {
+          this.pauseFromExternalControl();
+        } else {
+          this.syncFavoriteState();
         }
       },
       onPlayNext: () => {
+        this.interruptedForResume = false;
         this.next().catch(() => {
           // Errors handled inside next
         });
       },
       onPlayPrevious: () => {
+        this.interruptedForResume = false;
         this.prev().catch(() => {
           // Errors handled inside prev
         });
@@ -253,7 +259,8 @@ export class PlaybackEngine {
       this.isPlaying,
       this.isBuffering,
       this.positionMs,
-      this.listener.isTrackLiked(track)
+      this.listener.isTrackLiked(track),
+      this.durationMs
     ).catch(() => {
       // Best-effort AVSession sync
     });
@@ -756,9 +763,60 @@ export class PlaybackEngine {
     }
   }
 
+  private async resumeFromExternalControl(): Promise<void> {
+    if (this.order.length === 0) {
+      return;
+    }
+    if (this.activeRemoteSourceId.length > 0) {
+      if (!this.isPlaying) {
+        await this.togglePlayPause();
+      }
+      return;
+    }
+    if (!this.avPlayer || this.avPlayerState === 'idle' || this.avPlayerState === 'stopped' ||
+        this.avPlayerState === 'error' || this.avPlayerState === 'released') {
+      await this.loadCurrentTrack(true, this.positionMs);
+      return;
+    }
+    if (this.avPlayerState === 'initialized') {
+      this.playStateSeq++;
+      this.isPausingFade = false;
+      this.pendingAutoPlay = true;
+      this.isBuffering = true;
+      this.emitState();
+      this.syncFavoriteState();
+      return;
+    }
+    await this.resumePlayback();
+  }
+
+  private pauseFromExternalControl(): void {
+    if (this.activeRemoteSourceId.length > 0) {
+      if (this.isPlaying) {
+        this.togglePlayPause().catch(() => {
+          // Handled inside togglePlayPause
+        });
+      }
+      return;
+    }
+    if (this.avPlayerState === 'initialized') {
+      this.playStateSeq++;
+      this.isPausingFade = false;
+      this.pendingAutoPlay = false;
+      this.isBuffering = false;
+      this.isPlaying = false;
+      this.emitState();
+      this.syncFavoriteState();
+      return;
+    }
+    this.pausePlayback();
+  }
+
   private pausePlayback(): void {
     const pSeq = ++this.playStateSeq;
+    this.interruptedForResume = false;
     this.isPlaying = false;
+    this.isBuffering = false;
     this.pendingAutoPlay = false;
     this.positionAnchorWallMs = Date.now();
     this.emitState();
@@ -793,6 +851,7 @@ export class PlaybackEngine {
 
   private async resumePlayback(): Promise<void> {
     const pSeq = ++this.playStateSeq;
+    this.interruptedForResume = false;
     this.avSession.resetBackgroundRetry();
     this.clearFade();
     this.isPausingFade = false;
@@ -982,6 +1041,7 @@ export class PlaybackEngine {
     }
     const seq = ++this.loadSeq;
     this.playStateSeq++;
+    this.interruptedForResume = false;
     this.isPausingFade = false;
     const safeSeekMs = Number.isFinite(seekMs) && seekMs > 0 ? Math.round(seekMs) : 0;
     this.clearFade();
@@ -1026,6 +1086,7 @@ export class PlaybackEngine {
       this.playbackError = `Source "${track.source}" is not available`;
       this.listener.onLyricsLoaded(track, createEmptyParsedLyrics());
       this.emitState();
+      this.syncFavoriteState();
       return;
     }
 
@@ -1320,6 +1381,7 @@ export class PlaybackEngine {
         this.isBuffering = false;
         if (!this.isPausingFade) {
           this.isPlaying = true;
+          this.avSession.resetBackgroundRetry();
         }
         this.positionAnchorWallMs = Date.now();
         this.playbackError = '';
@@ -1339,8 +1401,20 @@ export class PlaybackEngine {
         this.isPausingFade = false;
         this.isPlaying = false;
         this.isBuffering = false;
+        if (this.durationMs > 0) {
+          this.positionMs = this.durationMs;
+        }
         this.positionAnchorWallMs = Date.now();
+        this.emitState();
+        this.syncFavoriteState();
         this.onTrackCompleted();
+      } else if (state === 'stopped') {
+        this.isPausingFade = false;
+        this.isBuffering = false;
+        this.isPlaying = false;
+        this.positionAnchorWallMs = Date.now();
+        this.emitState();
+        this.syncFavoriteState();
       } else if (state === 'error') {
         if (this.isRecoveringStream) {
           return;
@@ -1385,7 +1459,11 @@ export class PlaybackEngine {
       if (Number.isFinite(durMs) && durMs > 0) {
         this.durationMs = durMs;
         const track = this.getCurrentTrack();
-        this.avSession.updateMetadata(track, durMs).catch(() => {
+        this.avSession.updateMetadata(
+          track,
+          durMs,
+          this.isAudioVivid ? avSession.DisplayTag.TAG_AUDIO_VIVID : 0
+        ).catch(() => {
           // Best-effort metadata update
         });
         this.emitState();
@@ -1453,6 +1531,44 @@ export class PlaybackEngine {
       this.emitState();
       this.syncFavoriteState();
     });
+
+    try {
+      player.on('audioInterrupt', (info: audio.InterruptEvent) => {
+        if (this.destroyed || this.activeRemoteSourceId.length > 0) {
+          return;
+        }
+        if (info.forceType === audio.InterruptForceType.INTERRUPT_FORCE) {
+          if (info.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||
+              info.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP) {
+            const wasPlaying = this.isPlaying || this.pendingAutoPlay;
+            this.interruptedForResume = wasPlaying && info.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE;
+            this.playStateSeq++;
+            this.isPausingFade = false;
+            this.clearFade();
+            this.pendingAutoPlay = false;
+            this.isBuffering = false;
+            this.isPlaying = false;
+            this.positionAnchorWallMs = Date.now();
+            this.emitState();
+            this.syncFavoriteState();
+          }
+        } else if (info.forceType === audio.InterruptForceType.INTERRUPT_SHARE) {
+          if (info.hintType === audio.InterruptHint.INTERRUPT_HINT_RESUME && this.interruptedForResume) {
+            this.interruptedForResume = false;
+            this.resumePlayback().catch(() => {
+              // Handled inside resumePlayback
+            });
+          } else if (info.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||
+                     info.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP) {
+            const wasPlaying = this.isPlaying || this.pendingAutoPlay;
+            this.pausePlayback();
+            this.interruptedForResume = wasPlaying && info.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE;
+          }
+        }
+      });
+    } catch (_) {
+      // Guard against previewer/emulator without audioInterrupt support
+    }
   }
 
   private recoverYouTubeStream(track: Track, seq: number, originalErrMsg: string): void {
@@ -2085,6 +2201,7 @@ export class PlaybackEngine {
   private stopPlaybackInternal(): void {
     this.loadSeq++;
     this.playStateSeq++;
+    this.interruptedForResume = false;
     this.isPausingFade = false;
     this.activePlayerLoadSeq = -1;
     this.currentStreamUrl = '';

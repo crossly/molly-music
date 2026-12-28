@@ -18,3 +18,4 @@ export const resolveAsyncBinary: (
 ) => boolean;
 export const drainMicrotasks: (vmId: string) => boolean;
 export const destroyVM: (vmId: string) => boolean;
+export const getLastError: () => string;

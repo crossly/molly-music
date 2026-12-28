@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.1.5 (2026-12-28)
+
+### 适配与优化（Improvements）
+- **HarmonyOS PC（`2in1`）原生 JSVM 插件引擎动态加载与深度诊断**：
+  - 将 `libmolly_jsvm.so` 对 `libjsvm.so` 的编译期强链接改为运行时 `dlopen`/`dlsym` 动态解析（按 `libjsvm.so` 与系统 NDK 路径逐级探测），并采用 HarmonyOS 官方标准 `static napi_module` 显式构造器注册；新增 `getLastError()` 与设备/API/JSVM/签名结构化诊断信息，避免在 `2in1` 设备或不同签名环境下出现 `Cannot read property createVM of undefined`。
+  - 启用 `module.json5` `compressNativeLibs: true`，显著缩小 HAP 安装包体积并提升跨签名重签场景下的原生 `.so` 兼容性。
+- **规范应用名称中英文多语言资源**：
+  - 统一默认/中文环境应用名为 **「茉莉音乐」**，补充 `en` 与 `en_US` 英文环境资源为 **「Molly Music」**，消除桌面图标显示中英拼接名或非美式英语回退不一致的问题。
+
+### 修复（Fixes）
+- **彻底修复锁屏与系统播控中心暂停/切歌状态卡死及无响应**：
+  - 修复 `AVPlaybackState.speed` 在暂停/缓冲态传入 `0.0` 触发鸿蒙 `AVPlaybackState::IsValid()`（`Error 401`）导致暂停/播完状态无法同步到锁屏卡片（进度条满格停留在暂停图标）的根因问题，改为统一传入 `speed: 1.0` 并通过 `state` 区分播放态。
+  - 为 `AUDIO_PLAYBACK` 后台长时任务引入 120s 暂停/播完宽限期、订阅 `continuousTaskCancel` 系统回收事件、补齐指数退避重试定时器与销毁态防护；解耦状态同步与后台任务启停并引入单调序号 `stateSyncSeq`，消除旧状态覆写与锁屏按钮失灵。
+  - 完善 `PlaybackEngine` 外部播控（`resumeFromExternalControl` / `pauseFromExternalControl` 兼容 `stopped` / `initialized` / 淡出中状态）与系统 `audioInterrupt` 音频焦点中断/自动恢复处理；修复 `durationUpdate` 覆盖空间音频 `TAG_AUDIO_VIVID` 角标的问题。
+
 ## v0.1.4 (2026-12-25)
 
 ### 优化与精简（Improvements）

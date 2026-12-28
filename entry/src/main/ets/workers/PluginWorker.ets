@@ -71,6 +71,27 @@ import {
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'PluginWorker';
 
+function isNativeJsvmReady(): boolean {
+  return jsvm !== undefined && jsvm !== null && typeof jsvm.createVM === 'function';
+}
+
+function buildNativeJsvmMissingMessage(language: string): string {
+  let hasJsvmCap = 'unknown';
+  try {
+    hasJsvmCap = canIUse('SystemCapability.ArkCompiler.JSVM') ? 'yes' : 'no';
+  } catch (_) {
+    hasJsvmCap = 'error';
+  }
+  const devType = deviceInfo.deviceType || 'unknown';
+  const osName = deviceInfo.osFullName || '';
+  const apiVer = deviceInfo.sdkApiVersion;
+  const diag = `${devType} / API ${apiVer}${osName.length > 0 ? ' / ' + osName : ''} / JSVM=${hasJsvmCap}`;
+  if (language === 'zh-CN') {
+    return `原生插件引擎 libmolly_jsvm.so 加载失败（${diag}）。若通过第三方工具侧载或自签安装，请确保已对包内 .so 动态库启用代码签名。`;
+  }
+  return `Native plugin engine libmolly_jsvm.so failed to load (${diag}). If sideloaded, ensure .so code signing is enabled.`;
+}
+
 interface WorkerVMState {
   vmId: string;
   gen: number;
@@ -204,10 +225,12 @@ function destroyVmState(vmId: string): void {
   });
   state.timers.clear();
 
-  try {
-    jsvm.destroyVM(vmId);
-  } catch (_) {
-    // ignore
+  if (isNativeJsvmReady()) {
+    try {
+      jsvm.destroyVM(vmId);
+    } catch (_) {
+      // ignore
+    }
   }
 }
 
@@ -922,18 +945,65 @@ function handleCreate(msg: MainToWorkerMsg): void {
     destroyed: false
   };
 
-  const created = jsvm.createVM(vmId, memoryLimitMB);
-  if (!created) {
-    postToMain({ type: 'created', vmId, gen, ok: false, error: `Failed to create JSVM for plugin "${pluginId}"` });
+  if (!isNativeJsvmReady()) {
+    const missingMsg = buildNativeJsvmMissingMessage(state.language);
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'Native jsvm module unavailable: %{public}s', missingMsg);
+    postToMain({ type: 'created', vmId, gen, ok: false, error: missingMsg });
     return;
   }
 
-  const registered = jsvm.registerHostBridge(
-    vmId,
-    (op: string, payloadJson: string): string => {
-      return handleHostSync(state, op, payloadJson);
+  let created = false;
+  try {
+    created = jsvm.createVM(vmId, memoryLimitMB);
+  } catch (e) {
+    const errMsg = formatErrorMessage(e as Object);
+    postToMain({ type: 'created', vmId, gen, ok: false, error: `Failed to create JSVM for plugin "${pluginId}": ${errMsg}` });
+    return;
+  }
+  if (!created) {
+    let detail = '';
+    try {
+      if (typeof jsvm.getLastError === 'function') {
+        detail = jsvm.getLastError();
+      }
+    } catch (_) {
+      // ignore
     }
-  );
+    const suffix = detail.length > 0 ? `: ${detail}` : '';
+    postToMain({
+      type: 'created',
+      vmId,
+      gen,
+      ok: false,
+      error: `Failed to create JSVM for plugin "${pluginId}"${suffix}`
+    });
+    return;
+  }
+
+  let registered = false;
+  try {
+    registered = jsvm.registerHostBridge(
+      vmId,
+      (op: string, payloadJson: string): string => {
+        return handleHostSync(state, op, payloadJson);
+      }
+    );
+  } catch (e) {
+    try {
+      jsvm.destroyVM(vmId);
+    } catch (_) {
+      // ignore
+    }
+    const errMsg = formatErrorMessage(e as Object);
+    postToMain({
+      type: 'created',
+      vmId,
+      gen,
+      ok: false,
+      error: `Failed to register host bridge for plugin "${pluginId}": ${errMsg}`
+    });
+    return;
+  }
   if (!registered) {
     try {
       jsvm.destroyVM(vmId);

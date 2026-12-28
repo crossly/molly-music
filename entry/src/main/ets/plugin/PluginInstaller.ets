@@ -1115,6 +1115,9 @@ function validatePluginSyntax(mainFilePath: string, mainRelPath: string): void {
   }
   const isTs = mainRelPath.toLowerCase().endsWith('.ts');
   const wrapped = wrapPluginModule(source, isTs);
+  if (jsvm === undefined || jsvm === null || typeof jsvm.createVM !== 'function') {
+    return;
+  }
   const tempVmId = `molly_syntax_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
   const created = jsvm.createVM(tempVmId, 64);
   if (!created) {

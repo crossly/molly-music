@@ -23,6 +23,5 @@ target_compile_options(molly_jsvm PRIVATE
 
 target_link_libraries(molly_jsvm PUBLIC
     libace_napi.z.so
-    libjsvm.so
     libhilog_ndk.z.so
 )
