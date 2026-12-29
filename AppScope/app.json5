@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "dev.mollystudio.music",
     "vendor": "mollystudio",
-    "versionCode": 1000006,
-    "versionName": "0.1.5",
+    "versionCode": 26122901,
+    "versionName": "2026.12.29.1",
     "icon": "$media:layered_image",
     "label": "$string:app_name"
   }

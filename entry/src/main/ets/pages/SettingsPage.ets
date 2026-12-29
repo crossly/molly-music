@@ -7,6 +7,7 @@ import {
 } from '../model/MusicModels';
 import { ThemeTokens } from '../common/ThemeTokens';
 import { I18n } from '../common/I18n';
+import { APP_VERSION_NAME } from '../common/AppVersion';
 import { formatVersionTag } from '../plugin/PluginManifest';
 import { AppStore } from '../store/AppStore';
 
@@ -15,7 +16,7 @@ export struct SettingsPage {
   @Param isWide: boolean = false;
   @Param bottomInset: number = 140;
 
-  @Local appVersionText: string = 'v0.1.5';
+  @Local appVersionText: string = formatVersionTag(APP_VERSION_NAME);
 
   private resolveAppVersionLabel(): string {
     try {
@@ -24,9 +25,9 @@ export struct SettingsPage {
         return formatVersionTag(info.versionName);
       }
     } catch (_e) {
-      // Fallback to default version label
+      // Fallback to bundled CalVer version label
     }
-    return 'v0.1.5';
+    return formatVersionTag(APP_VERSION_NAME);
   }
 
   private store: AppStore = AppStore.instance();

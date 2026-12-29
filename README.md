@@ -14,6 +14,7 @@
 **献给鸿蒙全形态设备的优雅、开放、插件化原生音乐播放器**
 
 [![Derived from MyGo Music](https://img.shields.io/badge/Derived%20from-egoist%2Fmygo--music-E62442?style=flat-square&logo=github)](https://github.com/egoist/mygo-music)
+[![CalVer](https://img.shields.io/badge/CalVer-YYYY.0M.0D.MICRO-10B981?style=flat-square)](https://calver.org/)
 [![HarmonyOS NEXT](https://img.shields.io/badge/HarmonyOS-NEXT%20(API%2012%2B)-0A59F7?style=flat-square)](https://developer.huawei.com/)
 [![ArkUI V2](https://img.shields.io/badge/UI-ArkUI%20%2F%20ArkTS%20V2-FF4D6A?style=flat-square)](https://developer.huawei.com/)
 [![Plugin Engine](https://img.shields.io/badge/Plugin%20VM-Native%20JSVM%20(V8)-1F883D?style=flat-square)](entry/src/main/cpp/)
@@ -221,6 +222,9 @@
 ```bash
 export DEVECO_SDK_HOME=/Applications/DevEco-Studio.app/Contents/sdk
 export PATH="/Applications/DevEco-Studio.app/Contents/tools/node/bin:/Applications/DevEco-Studio.app/Contents/tools/ohpm/bin:/Applications/DevEco-Studio.app/Contents/tools/hvigor/bin:/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains:$PATH"
+
+# 递增今日 CalVer 版本号（YYYY.0M.0D.MICRO / YYMMDDNN，发版前执行）
+node scripts/bump_calver.mjs
 
 ohpm install --all
 hvigorw assembleHap --no-daemon -p product=default -p buildMode=debug

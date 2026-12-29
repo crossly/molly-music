@@ -1,5 +1,17 @@
 # Changelog
 
+## v2026.12.29.1 (2026-12-29)
+
+### 版本体系与工程规范（Versioning & Engineering）
+- **全面升级至 [CalVer](https://calver.org/)（`YYYY.0M.0D.MICRO`）版本管理**：
+  - `AppScope/app.json5` 切换为 `versionName: "2026.12.29.1"`、`versionCode: 26122901`（`YYMMDDNN` 8 位单调递增正整数，平滑兼容旧版覆盖升级）；`libmolly_jsvm` 同步为 3 段式 `ohpm` 兼容 CalVer（`2026.12.29`）。
+  - 新增统一版本递增脚本 [`scripts/bump_calver.mjs`](scripts/bump_calver.mjs)（支持 `--dry-run`）与 ArkTS 版本单一真源 [`entry/src/main/ets/common/AppVersion.ets`](entry/src/main/ets/common/AppVersion.ets)，设置页版本号统一由 `AppVersion` 与 `bundleManager` 联动展示。
+  - 更新 GitHub Actions 发布工作流 [`.github/workflows/release.yml`](.github/workflows/release.yml)，兼容 `vYYYY.0M.0D.MICRO` 与无 `v` 前缀的 CalVer 标签触发及 `CHANGELOG.md` 自动提取。
+  - 新增 [`AGENTS.md`](AGENTS.md) 规范，落地 CalVer 发版流程及 **Mate 90 Pro / Pura X View / Mate X8** 三台全形态鸿蒙模拟器强制验收流程。
+
+### 三设备实机验收（Verified）
+- **Mate 90 Pro (`m90`)**、**Pura X View (`purax`)**、**Mate X8 (`x8`)** 三台模拟器全量实机安装 `v2026.12.29.1`（`26122901`）验证通过：发现页（原生动态 JSVM 加载）、插件页、设置页 `v2026.12.29.1` 徽章、宽屏/折叠屏侧栏适配与播放控制均零崩溃、零 `JSERROR`、零排版溢出。
+
 ## v0.1.5 (2026-12-28)
 
 ### 适配与优化（Improvements）

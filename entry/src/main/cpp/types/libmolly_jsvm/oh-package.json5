@@ -1,6 +1,6 @@
 {
   "name": "libmolly_jsvm.so",
   "types": "./index.d.ts",
-  "version": "1.0.0",
+  "version": "2026.12.29",
   "description": "HarmonyOS NEXT JSVM-API native isolated plugin engine for Molly Music"
 }
